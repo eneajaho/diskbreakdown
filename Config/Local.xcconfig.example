@@ -1,0 +1,8 @@
+// Copy to Config/Local.xcconfig (ignored by git) to sign with your own Apple team.
+// scripts/release.sh needs this file: it reads DEVELOPMENT_TEAM from here.
+
+DEVELOPMENT_TEAM = ABCDE12345
+CODE_SIGN_IDENTITY = Apple Development
+BUNDLE_ID_PREFIX = com.example
+// Optional: the part after the prefix (default diskbreakdown).
+// BUNDLE_ID_NAME = diskbreakdown

@@ -1,0 +1,520 @@
+import AppKit
+import Foundation
+import Observation
+import Synchronization
+
+/// Scan state and results for one cleanup target.
+struct TargetState: Sendable, Equatable {
+    var isScanning = false
+    var total: Int64 = 0
+    var items: [SizedItem] = []
+    var exists = false
+    var unreadable = false
+    /// Some folders inside could not be read, so the size may be low.
+    var partial = false
+    /// Items the user ticked for removal.
+    var selected: Set<URL> = []
+
+    var selectedBytes: Int64 { items.filter { selected.contains($0.url) }.reduce(0) { $0 + $1.frees } }
+    /// What removing everything here would give back (less than `total` when files share space with copies).
+    var frees: Int64 { items.reduce(0) { $0 + $1.frees } }
+}
+
+enum SidebarItem: Hashable {
+    case overview
+    case target(String)
+    case largeFiles
+    case projects
+    case explorer
+    case duplicates
+    case uninstaller
+}
+
+@MainActor
+@Observable
+final class AppModel {
+    let home: URL
+    let targets: [CleanupTarget]
+    /// Space DiskBreakdown does not clean, measured after the locations so the disk picture explains everything.
+    let pieces: [DiskPiece]
+    var pieceSizes: [String: DiskPieceSize] = [:]
+    /// Git state of each coding-agent worktree, so its row says whether deleting it loses work.
+    var worktreeStates: [URL: GitInspector.WorktreeState] = [:]
+    /// Worktrees git couldn't answer for (timeout, error): treated as holding work.
+    var worktreeUnknown: Set<URL> = []
+    let trashService: TrashService
+
+    var volume: VolumeStatus?
+    var states: [String: TargetState] = [:]
+    var largeFiles: [SizedItem] = []
+    var largeFilesScanning = false
+    var largeFileMinimumGB: Double = 1
+    var largeSelected: Set<URL> = []
+    var projectJunk: [ProjectFolder] = []
+    var projectScanning = false
+    var projectSelected: Set<URL> = []
+    /// Targets inside other apps' containers that the user asked to measure.
+    var measureRequested: Set<String> = []
+    var projectRoots: [URL]
+    var lastMessage: String?
+    var fullDiskAccessLikelyMissing = false
+    var isScanningAll = false
+    var history: [UsageSample] = []
+    /// Locations measured so far in the current full scan, for the progress line.
+    var scannedCount = 0
+    var scanTotalCount = 0
+    /// When the numbers on screen were measured (from the cache until the first scan finishes).
+    var lastScanDate: Date?
+    /// How long the last full scan took, and how many unchanged folders it could skip.
+    var lastScanDuration: Duration?
+    var lastScanReused = 0
+    /// Everything DiskBreakdown moved to the Trash, across launches.
+    var freedTotal: Int64 = 0
+    var freedCleanups = 0
+    var freedSince: Date?
+    /// The last cleanup's items, for "Put back".
+    var lastTrashed: [TrashedItem] = []
+    /// Set by the menu bar item or the toolbar to open the Quick Clean sheet.
+    var showQuickClean = false
+    /// What a "Move to Trash" button would move, shown item by item until the user confirms.
+    var pendingTrash: TrashRequest?
+    /// Bumped after each write to the removal log, so an open log window reloads.
+    var logRevision = 0
+    /// The Duplicates page.
+    let duplicates = DuplicatesModel()
+    /// The App uninstaller page.
+    let uninstaller = UninstallerModel()
+
+    private var scanTask: Task<Void, Never>?
+    private let historyStore: HistoryStore
+    private let scanCache: ScanCache
+    private let ledger: FreedLedger
+
+    init(home: URL = URL(filePath: NSHomeDirectory(), directoryHint: .isDirectory),
+         targets: [CleanupTarget] = CleanupTarget.catalog,
+         pieces: [DiskPiece] = DiskPiece.catalog,
+         trashService: TrashService = TrashService(log: RemovalLog()),
+         historyStore: HistoryStore = HistoryStore(),
+         scanCache: ScanCache = ScanCache(),
+         ledger: FreedLedger = FreedLedger()) {
+        self.home = home
+        self.targets = targets
+        self.pieces = pieces
+        self.trashService = trashService
+        self.historyStore = historyStore
+        self.scanCache = scanCache
+        self.ledger = ledger
+        self.projectRoots = LargeFileFinder.defaultProjectRoots(home: home)
+        self.volume = VolumeStatus.current(for: home)
+        self.history = historyStore.load()
+        self.freedTotal = ledger.total
+        self.freedCleanups = ledger.cleanups
+        self.freedSince = ledger.since
+        restoreFromCache()
+    }
+
+    /// Shows the last scan's numbers right away; a fresh scan replaces them.
+    private func restoreFromCache() {
+        guard let snapshot = scanCache.load() else { return }
+        let known = Set(targets.map(\.id))
+        for (id, cached) in snapshot.targets where known.contains(id) {
+            var state = TargetState()
+            state.total = cached.total
+            state.items = cached.items
+            state.exists = cached.exists
+            state.unreadable = cached.unreadable
+            if let target = targets.first(where: { $0.id == id }) { state.selected = defaultSelection(cached.items, in: target) }
+            states[id] = state
+        }
+        pieceSizes = snapshot.pieces ?? [:]
+        lastScanDate = snapshot.date
+    }
+
+    private func saveCache() {
+        var entries: [String: ScanSnapshot.Target] = [:]
+        for (id, state) in states where !state.isScanning {
+            entries[id] = .init(total: state.total, items: state.items, exists: state.exists, unreadable: state.unreadable)
+        }
+        scanCache.save(ScanSnapshot(date: .now, targets: entries, pieces: pieceSizes))
+    }
+
+    func state(_ id: String) -> TargetState { states[id] ?? TargetState() }
+
+    /// What cleaning all targets would give back (excluding manual ones, which DiskBreakdown cannot clean). Files that share
+    /// space with copies elsewhere (pnpm's store, NuGet, the Photos library) count only their own blocks.
+    var cleanableTotal: Int64 {
+        targets.filter { $0.safety != .manual }.reduce(0) { $0 + state($1.id).frees }
+    }
+    var safeTotal: Int64 { targets.filter { $0.safety == .safe }.reduce(0) { $0 + state($1.id).frees } }
+    var reviewTotal: Int64 { targets.filter { $0.safety == .review }.reduce(0) { $0 + state($1.id).frees } }
+
+    /// Bytes measured in one group (manual targets included: they are real usage).
+    func total(of group: TargetGroup) -> Int64 {
+        targets.filter { $0.group == group }.reduce(0) { $0 + state($1.id).total }
+    }
+
+    func refreshVolume() {
+        volume = VolumeStatus.current(for: home)
+        if let volume {
+            history = historyStore.record(UsageSample(date: .now, used: volume.used, available: volume.available),
+                                          existing: history)
+        }
+    }
+
+    // MARK: Scanning
+
+    func scanAll() {
+        scanTask?.cancel()
+        isScanningAll = true
+        refreshVolume()
+        // Biggest locations (as last measured) first, so the slowest one is not left for the end.
+        let wanted = targets.filter { !$0.measureOnRequest || measureRequested.contains($0.id) }
+            .sorted { state($0.id).total > state($1.id).total }
+        scannedCount = 0
+        scanTotalCount = wanted.count + pieces.count
+        let homePath = home.path(percentEncoded: false)
+        let home = home
+        scanTask = Task {
+            // Folders that did not change since the last scan (per the FSEvents journal) are not read again.
+            let started = ContinuousClock.now
+            let (cache, pieceCache) = await Task.detached(priority: .userInitiated) {
+                (DirSizeCache.begin(root: homePath), DirSizeCache.begin(root: homePath, fileURL: DirSizeCache.piecesFile))
+            }.value
+            await withTaskGroup(of: Void.self) { group in
+                for target in wanted {
+                    group.addTask {
+                        await self.scan(target, cache: cache)
+                        await MainActor.run { self.scannedCount += 1 }
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            // Then the space DiskBreakdown does not clean, minus the locations inside it.
+            let measuredItems = targets.flatMap { state($0.id).items }
+            await withTaskGroup(of: (String, DiskPieceSize).self) { group in
+                for piece in pieces {
+                    group.addTask {
+                        (piece.id, await DiskPieceSize.measure(roots: piece.roots(home: home), excluding: measuredItems, cache: pieceCache))
+                    }
+                }
+                for await (id, size) in group {
+                    guard !Task.isCancelled else { continue }
+                    pieceSizes[id] = size
+                    scannedCount += 1
+                }
+            }
+            guard !Task.isCancelled else { return }
+            lastScanDuration = ContinuousClock.now - started
+            lastScanReused = cache.reused
+            Task.detached(priority: .utility) { cache.save(); pieceCache.save() }
+            isScanningAll = false
+            lastScanDate = .now
+            fullDiskAccessLikelyMissing = states.values.contains { $0.unreadable }
+            saveCache()
+        }
+    }
+
+    /// Measures a target that is only measured on request (it may show a macOS permission prompt).
+    func measureOnRequest(_ target: CleanupTarget) {
+        measureRequested.insert(target.id)
+        Task { await scan(target) }
+    }
+
+    func scan(_ target: CleanupTarget, cache: DirSizeCache? = nil) async {
+        var state = self.state(target.id)
+        state.isScanning = true
+        states[target.id] = state
+
+        var items: [SizedItem] = []
+        var exists = false
+        var unreadable = false
+        for root in target.roots(home: home) {
+            guard FileManager.default.fileExists(atPath: root.path) else { continue }
+            exists = true
+            if (try? FileManager.default.contentsOfDirectory(atPath: root.path)) == nil { unreadable = true; continue }
+            // Locations that belong to another target are skipped before measuring, so nothing is read twice.
+            items += await SizeScanner.children(of: root, skipping: target.excludesOtherTargets ? otherTargetPaths(than: target) : [],
+                                                cache: cache)
+        }
+        items.sort { $0.bytes > $1.bytes }
+        // A scan replaced by a newer one must not overwrite the newer numbers with its incomplete ones.
+        guard !Task.isCancelled else { return }
+
+        state = self.state(target.id)
+        state.items = items
+        state.total = items.reduce(0) { $0 + $1.bytes }
+        state.exists = exists
+        state.unreadable = unreadable
+        state.partial = items.contains { $0.unreadable > 0 }
+        state.isScanning = false
+        // Safe targets start fully selected; review targets start empty. Keep the user's picks on rescans.
+        let urls = Set(items.map(\.url))
+        state.selected = state.selected.intersection(urls)
+        if state.selected.isEmpty { state.selected = defaultSelection(items, in: target) }
+        states[target.id] = state
+        if target.id == "agent-worktrees" { loadWorktreeStates(items.map(\.url)) }
+    }
+
+    private func loadWorktreeStates(_ folders: [URL]) {
+        Task {
+            let found = await Task.detached(priority: .utility) { () -> [URL: GitInspector.WorktreeState] in
+                let all = Mutex<[URL: GitInspector.WorktreeState]>([:])
+                DispatchQueue.concurrentPerform(iterations: folders.count) { i in
+                    if let state = GitInspector.worktreeState(folders[i]) { all.withLock { $0[folders[i]] = state } }
+                }
+                return all.withLock { $0 }
+            }.value
+            worktreeStates = found
+            worktreeUnknown = Set(folders).subtracting(found.keys)
+            // Never leave a worktree with work in it ticked, nor one git couldn't check.
+            var s = state("agent-worktrees")
+            s.selected = s.selected.filter { found[$0].map { !$0.losesWork } ?? !folders.contains($0) }
+            states["agent-worktrees"] = s
+        }
+    }
+
+    /// The git line under a worktree row: what deleting it would lose. Nil for other locations.
+    func worktreeNote(_ item: SizedItem) -> (text: String, warning: Bool)? {
+        if worktreeUnknown.contains(item.url) {
+            return ("git couldn't check this worktree, so it may hold uncommitted or unpushed work", true)
+        }
+        guard let state = worktreeStates[item.url] else { return nil }
+        return (state.summary, state.losesWork)
+    }
+
+    private func otherTargetPaths(than target: CleanupTarget) -> Set<String> {
+        Set(targets.filter { $0.id != target.id }.flatMap { $0.roots(home: home) }.map(SafetyGuard.realPath))
+    }
+
+    /// Safe targets start fully ticked (minus Apple's and running apps' caches); review targets start empty.
+    private func defaultSelection(_ items: [SizedItem], in target: CleanupTarget) -> Set<URL> {
+        guard target.safety == .safe, target.action == .trashChildren else { return [] }
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        // DiskBreakdown's own removal log (in ~/Library/Logs) is listed but never ticked.
+        let ownLog = trashService.log.map { SafetyGuard.realPath($0.file.deletingLastPathComponent()) }
+        return Set(items.filter { Self.mayPreselect($0, in: target, running: running)
+            && SafetyGuard.realPath($0.url) != ownLog }.map(\.url))
+    }
+
+    /// Caches of Apple's own apps and of running apps are listed but not ticked.
+    /// Anything reached through a link (a cache folder that points somewhere else) is listed but not ticked:
+    /// the link could lead anywhere, so the user decides, and the confirmation sheet shows where it really is.
+    static func mayPreselect(_ item: SizedItem, in target: CleanupTarget, running: Set<String>) -> Bool {
+        if SafetyGuard.isLinked(item.url.deletingLastPathComponent()) { return false }
+        guard target.excludesOtherTargets else { return true }
+        let name = item.name
+        let folded = SafetyGuard.fold(name)
+        if folded.hasPrefix("com.apple.") { return false }
+        return !running.contains { SafetyGuard.fold($0) == folded }
+    }
+
+    func scanLargeFiles() {
+        largeFilesScanning = true
+        let minimum = Int64(largeFileMinimumGB * 1_000_000_000)
+        let home = home
+        Task {
+            largeFiles = await LargeFileFinder.largeFiles(under: home, minimumBytes: minimum)
+            largeSelected = largeSelected.intersection(Set(largeFiles.map(\.url)))
+            largeFilesScanning = false
+        }
+    }
+
+    func scanProjects() {
+        projectScanning = true
+        let roots = projectRoots
+        let homePath = home.path(percentEncoded: false)
+        Task {
+            // Unchanged folders (per the FSEvents journal) are not measured again.
+            let cache = await Task.detached(priority: .utility) {
+                DirSizeCache.begin(root: homePath, fileURL: DirSizeCache.projectsFile)
+            }.value
+            projectJunk = await ProjectFolderFinder.find(under: roots, cache: cache)
+            Task.detached(priority: .utility) { cache.save() }
+            let found = Set(projectJunk.map(\.id))
+            projectSelected = projectSelected.intersection(found)
+            if projectSelected.isEmpty { projectSelected = Set(projectJunk.filter(\.preselect).map(\.id)) }
+            projectScanning = false
+        }
+    }
+
+    // MARK: Selection
+
+    func toggle(_ url: URL, in targetID: String) {
+        var s = state(targetID)
+        if s.selected.contains(url) { s.selected.remove(url) } else { s.selected.insert(url) }
+        states[targetID] = s
+    }
+
+    func setAll(_ on: Bool, in targetID: String) {
+        var s = state(targetID)
+        s.selected = on ? Set(s.items.map(\.url)) : []
+        states[targetID] = s
+    }
+
+    // MARK: Actions
+
+    /// Moves the selected items of a target to the Trash.
+    /// Moves exactly `items` (what the confirmation sheet listed) of one location.
+    func trash(_ items: [SizedItem], in target: CleanupTarget) async {
+        let outcome = trashService.moveToTrash(items, allowedRoots: target.roots(home: home), action: target.title)
+        report(outcome)
+        await scan(target)
+        refreshVolume()
+    }
+
+    // MARK: Quick Clean
+
+    struct QuickCleanEntry: Identifiable {
+        var id: String { target.id }
+        let target: CleanupTarget
+        let items: [SizedItem]
+        /// What moving these and emptying the Trash gives back.
+        var bytes: Int64 { items.reduce(0) { $0 + $1.frees } }
+    }
+
+    /// What Quick Clean would move: the ticked items of every "Safe to remove" location, biggest location first.
+    var quickCleanPlan: [QuickCleanEntry] {
+        targets.filter { $0.safety == .safe && $0.action == .trashChildren }
+            .compactMap { target -> QuickCleanEntry? in
+                let s = state(target.id)
+                guard !s.isScanning else { return nil }
+                let items = s.items.filter { s.selected.contains($0.url) && $0.bytes > 0 }
+                return items.isEmpty ? nil : QuickCleanEntry(target: target, items: items)
+            }
+            .sorted { $0.bytes > $1.bytes }
+    }
+
+    var quickCleanBytes: Int64 { quickCleanPlan.reduce(0) { $0 + $1.bytes } }
+
+    /// Moves every entry of `plan` to the Trash (each through the safety guard), then measures those locations again.
+    func quickClean(_ plan: [QuickCleanEntry]) async {
+        var total = TrashOutcome()
+        for entry in plan {
+            let outcome = trashService.moveToTrash(entry.items, allowedRoots: entry.target.roots(home: home),
+                                                   action: "Quick Clean · \(entry.target.title)")
+            total.moved += outcome.moved
+            total.bytes += outcome.bytes
+            total.refused += outcome.refused
+            total.failed += outcome.failed
+            total.trashed += outcome.trashed
+        }
+        report(total)
+        await withTaskGroup(of: Void.self) { group in
+            for entry in plan { group.addTask { await self.scan(entry.target) } }
+        }
+        refreshVolume()
+        saveCache()
+    }
+
+    /// Large files and project folders: the allowed root is the home folder, and the guard
+    /// still refuses the home folder's protected top-level folders themselves.
+    func trashLargeFiles(_ items: [SizedItem]) {
+        report(trashService.moveToTrash(items, allowedRoots: [home], action: "Large files"))
+        let asked = Set(items.map(\.url))
+        largeFiles.removeAll { asked.contains($0.url) && !FileManager.default.fileExists(atPath: $0.url.path) }
+        largeSelected.subtract(asked)
+        refreshVolume()
+    }
+
+    /// Each folder is checked again (name, marker, signature, git) right before it moves.
+    func trashProjectJunk(_ chosen: [ProjectFolder]) {
+        let nested = chosen.filter { ProjectFolderFinder.containsNestedRepository($0.item.url) }
+        let still = chosen.filter { !nested.contains($0) && ProjectFolderFinder.revalidate($0, scanRoots: projectRoots) }
+        let changed = chosen.filter { !still.contains($0) && !nested.contains($0) }
+        trashService.log?.record(nested.map { .skipped($0.item.url, reason: "a git, Mercurial, Subversion or Jujutsu repository is inside; it may hold work that exists nowhere else") }
+            + changed.map { .skipped($0.item.url, reason: "changed since the search (project file, signature or git state); search again") })
+        var outcome = trashService.moveToTrash(still.map(\.item), allowedRoots: projectRoots, action: "Project build folders")
+        for folder in nested {
+            outcome.refused.append("\(folder.item.name) has a repository inside, which may hold work that exists nowhere else; remove it in Finder if you're sure.")
+        }
+        for gone in changed {
+            outcome.refused.append("\(gone.item.name) changed since the search; search again.")
+        }
+        report(outcome)
+        projectJunk.removeAll { !FileManager.default.fileExists(atPath: $0.item.url.path) }
+        projectSelected.subtract(chosen.map(\.id))
+        refreshVolume()
+    }
+
+    func run(_ command: SafeCommand, for target: CleanupTarget) async {
+        let result = await CommandRunner.run(command)
+        trashService.log?.record(.command(command.displayString, status: result.status, output: result.output))
+        logRevision += 1
+        lastMessage = result.status == 0
+            ? "Done: \(command.displayString)"
+            : "\(command.displayString) failed (\(result.status)): \(result.output.prefix(300))"
+        await scan(target)
+        refreshVolume()
+    }
+
+    func report(_ outcome: TrashOutcome) {
+        logRevision += 1
+        if outcome.bytes > 0 {
+            freedTotal = ledger.add(outcome.bytes)
+            freedCleanups = ledger.cleanups
+            freedSince = ledger.since
+        }
+        lastTrashed = outcome.trashed
+        var parts: [String] = []
+        if !outcome.moved.isEmpty {
+            parts.append("Moved \(outcome.moved.count) item\(outcome.moved.count == 1 ? "" : "s") (\(ByteFormat.string(outcome.bytes))) to the Trash. Empty the Trash in Finder to get the space back; until then you can put anything back.")
+        }
+        if !outcome.refused.isEmpty { parts.append("Skipped for safety: " + outcome.refused.joined(separator: " ")) }
+        if !outcome.failed.isEmpty { parts.append("Could not move: " + outcome.failed.joined(separator: "; ")) }
+        lastMessage = parts.isEmpty ? "Nothing was selected." : parts.joined(separator: "\n")
+    }
+
+    /// Returns the last cleanup's items from the Trash to where they were, then measures again.
+    func putBack() async {
+        let items = lastTrashed
+        lastTrashed = []
+        let restored = TrashService.putBack(items, log: trashService.log)
+        logRevision += 1
+        let bytes = restored.reduce(0) { $0 + $1.bytes }
+        freedTotal = ledger.subtract(bytes)
+        let missed = items.count - restored.count
+        lastMessage = "Put back \(restored.count) item\(restored.count == 1 ? "" : "s") (\(ByteFormat.string(bytes)))."
+            + (missed > 0 ? " \(missed) could not be put back (no longer in the Trash, or something new is in its place); use Finder's Put Back." : "")
+        let paths = restored.map { SafetyGuard.realPath($0.original) }
+        let touched = targets.filter { target in
+            target.roots(home: home).map(SafetyGuard.realPath).contains { root in paths.contains { $0.hasPrefix(root + "/") } }
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for target in touched { group.addTask { await self.scan(target) } }
+        }
+        refreshVolume()
+        saveCache()
+    }
+
+    // MARK: Insights
+
+    /// When anything in a location last changed (newest of its items).
+    func lastChanged(_ target: CleanupTarget) -> Date? {
+        state(target.id).items.compactMap(\.lastChanged).max()
+    }
+
+    /// The single biggest safe win, for "Start here".
+    var startHere: CleanupTarget? {
+        quickCleanPlan.first?.target
+    }
+
+    /// The biggest "review first" location, suggested once the safe part is done.
+    var nextToReview: CleanupTarget? {
+        targets.filter { $0.safety == .review && state($0.id).total > 0 }
+            .max { state($0.id).total < state($1.id).total }
+    }
+
+    // MARK: Finder
+
+    func reveal(_ url: URL) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+
+    func openTrash() {
+        NSWorkspace.shared.open(home.appending(path: ".Trash", directoryHint: .isDirectory))
+    }
+
+    func openFullDiskAccessSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}

@@ -1,0 +1,13 @@
+// Signing for DiskBreakdown.
+//
+// Out of the box, builds are signed "to run locally" (ad hoc), so anyone can build without an Apple
+// developer account. To sign with your own team, copy Local.xcconfig.example to Local.xcconfig
+// (git ignores it) and fill in your team ID and bundle ID prefix.
+
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+BUNDLE_ID_PREFIX = local
+BUNDLE_ID_NAME = diskbreakdown
+
+#include? "Local.xcconfig"
