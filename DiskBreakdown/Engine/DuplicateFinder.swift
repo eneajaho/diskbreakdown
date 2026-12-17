@@ -108,9 +108,10 @@ enum DuplicateFinder {
     /// too: they hold tools' data, where removing one file can break the tool.
     static let skippedFolderNames: Set<String> = ["node_modules", "DerivedData", "CoreSimulator", "Pods", "Carthage",
                                                   "venv", "site-packages", "__pycache__", "bower_components"]
-    /// Packages that are never entered: removing one file from inside one can break it. Any other folder macOS
-    /// knows as a package (Keynote, Scrivener…) is skipped too (`BulkWalker.Options.skipPackages`). Case is ignored.
-    static let skippedFolderSuffixes = SafetyGuard.packageSuffixes
+    // Packages are never entered either: removing one file from inside one can break it. The walk skips every
+    // folder named like one (`SafetyGuard.isPackageName`: the endings in `SafetyGuard.packageSuffixes` and any
+    // extension macOS knows as a package, such as Keynote's or Scrivener's) and every folder marked a package only
+    // by its Finder bundle bit (`BulkWalker.Options.skipPackages`). Case is ignored.
 
     static let edgeBytes = 64 * 1024
     static let chunkBytes = 1024 * 1024
@@ -193,7 +194,6 @@ enum DuplicateFinder {
                                isCancelled: @escaping @Sendable () -> Bool = { false }) -> [Candidate] {
         var options = BulkWalker.Options()
         options.skipDirectoryNames = skippedFolderNames
-        options.skipDirectorySuffixes = skippedFolderSuffixes
         options.skipPackages = true
         options.skipHiddenDirectories = true
         // Allocated size can be a little below the logical size (compressed files), so collect generously.
@@ -207,7 +207,7 @@ enum DuplicateFinder {
         for name in entries.sorted() where !skippedHome.contains(SafetyGuard.fold(name)) && !name.hasPrefix(".") {
             if isCancelled() { return [] }
             let path = (homePath as NSString).appendingPathComponent(name)
-            if !skippedNames.contains(SafetyGuard.fold(name)), !SafetyGuard.isPackageName(name) {
+            if !skippedNames.contains(SafetyGuard.fold(name)), !SafetyGuard.isPackageName(name), !SafetyGuard.hasBundleBit(path) {
                 paths += BulkWalker.walk(path, options: options, isCancelled: isCancelled).largeFiles.map(\.path)
             }
         }

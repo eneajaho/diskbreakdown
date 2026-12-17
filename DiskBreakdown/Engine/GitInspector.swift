@@ -92,13 +92,14 @@ enum GitInspector {
               tracked.status == 0 else { return result }
         var trackedKeys = Set<String>()
         for entry in tracked.output.split(separator: 0) {
-            // Walk up from each tracked file to find which searched folder holds it.
+            // Walk up from each tracked file to find which searched folder holds it. Every "/" scalar counts:
+            // Swift joins "/" and a combining mark after it into one Character, which would hide that folder.
             let file = SafetyGuard.fold(String(decoding: entry, as: UTF8.self))
-            var current = Substring(file)
             if relative[file] != nil { trackedKeys.insert(file) }
-            while let slash = current.lastIndex(of: "/") {
-                current = current[..<slash]
-                if relative[String(current)] != nil { trackedKeys.insert(String(current)) }
+            let scalars = file.unicodeScalars
+            for slash in scalars.indices where scalars[slash] == "/" {
+                let folder = String(String.UnicodeScalarView(scalars[..<slash]))
+                if relative[folder] != nil { trackedKeys.insert(folder) }
             }
         }
         for key in trackedKeys { for url in relative[key] ?? [] { result[url] = .tracked } }
@@ -126,8 +127,8 @@ enum GitInspector {
     /// so a name with other letters is looked up through its parent and matched back folded here instead.
     /// "." (the whole repository) when even the first name isn't plain ASCII.
     static func asciiPrefix(_ relative: String) -> String {
-        let parts = relative.split(separator: "/", omittingEmptySubsequences: false)
-        let plain = parts.prefix { $0.utf8.allSatisfy { $0 < 0x80 } }
+        let parts = relative.unicodeScalars.split(separator: "/", omittingEmptySubsequences: false)
+        let plain = parts.prefix { $0.allSatisfy(\.isASCII) }.map { String(String.UnicodeScalarView($0)) }
         return plain.isEmpty ? "." : plain.joined(separator: "/")
     }
 

@@ -63,9 +63,12 @@ enum SizeScanner {
         return Measurement(await BulkWalker.walkAsync(url.path(percentEncoded: false), options: options))
     }
 
-    /// The same, blocking the calling thread. Use it only off the main thread.
-    static func measureSync(_ url: URL) -> Measurement {
-        Measurement(BulkWalker.walk(url.path(percentEncoded: false)))
+    /// The same, blocking the calling thread. Use it only off the main thread. `measureFreeable` false skips the
+    /// slower "what would deleting free" reads when only the size or the newest change matters.
+    static func measureSync(_ url: URL, measureFreeable: Bool = true) -> Measurement {
+        var options = BulkWalker.Options()
+        options.measureFreeable = measureFreeable
+        return Measurement(BulkWalker.walk(url.path(percentEncoded: false), options: options))
     }
 
     /// Measures each direct child of `folder`, largest first. Symbolic links are listed with size 0.

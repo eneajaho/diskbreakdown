@@ -15,7 +15,10 @@ final class BulkWalker: @unchecked Sendable {
         /// Folders whose names end with one of these (for example ".photoslibrary") are not entered either; case ignored.
         var skipDirectorySuffixes: [String] = []
         /// When true, packages (apps, libraries, virtual machines, document bundles; see `SafetyGuard.isPackageName`)
-        /// are not entered: a file inside one is part of it, never a file of its own.
+        /// are not entered: a file inside one is part of it, never a file of its own. That includes a folder marked
+        /// a package only by its Finder bundle bit, read in the same bulk call (no extra system call per folder).
+        /// Judged by name, so every folder ending in `.app` is skipped, even one that only looks like an app by name
+        /// (`linear.app`): skipping more than the last check refuses only hides files, never offers a wrong one.
         var skipPackages = false
         /// When true, folders whose names start with "." are not entered.
         var skipHiddenDirectories = false
@@ -286,7 +289,7 @@ final class BulkWalker: @unchecked Sendable {
         var request = attrlist()
         request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
         request.commonattr = Self.cmnReturnedAttrs | Self.cmnName | Self.cmnError | Self.cmnObjType
-            | Self.cmnModTime
+            | Self.cmnModTime | (options.skipPackages ? SafetyGuard.finderInfoAttribute : 0)
         request.fileattr = Self.fileLinkCount | Self.fileAllocSize
         // Reading every file's private size is slow (APFS checks each block), so first only the cheap "may share
         // blocks" flag; folders that have such files are read a second time for their private sizes.
@@ -326,6 +329,12 @@ final class BulkWalker: @unchecked Sendable {
                     modified = field.loadUnaligned(as: Int.self) // timespec.tv_sec
                     field += MemoryLayout<timespec>.size
                 }
+                var bundleBit = false
+                if returned.commonattr & SafetyGuard.finderInfoAttribute != 0 {
+                    // 32 bytes of Finder info, after the dates.
+                    bundleBit = SafetyGuard.bundleFlag(ArraySlice(UnsafeRawBufferPointer(start: field, count: 32)))
+                    field += 32
+                }
                 guard let name else { continue }
 
                 if type == Self.typeDirectory {
@@ -336,7 +345,7 @@ final class BulkWalker: @unchecked Sendable {
                         if foldedNames.contains(folded) { continue }
                         if foldedSuffixes.contains(where: { folded.hasSuffix($0) }) { continue }
                     }
-                    if options.skipPackages, SafetyGuard.isPackageName(folderName) { continue }
+                    if options.skipPackages, bundleBit || SafetyGuard.isPackageName(folderName) { continue }
                     found.folders.append(prefix + folderName)
                     continue
                 }
@@ -452,12 +461,19 @@ extension BulkWalker {
     /// limited by `WalkLimiter`, and stops early when the calling task is cancelled.
     static func walkAsync(_ path: String, options: Options = Options(),
                           limiter: WalkLimiter = .shared) async -> Result {
+        await limited(limiter) { flag in walk(path, options: options, isCancelled: { flag.isSet }) }
+    }
+
+    /// Runs blocking disk work on a GCD thread, at most `limiter`'s number at once, with a flag that is set
+    /// when the calling task is cancelled.
+    static func limited<T: Sendable>(_ limiter: WalkLimiter = .shared,
+                                     _ work: @escaping @Sendable (CancelFlag) -> T) async -> T {
         await limiter.acquire()
         let flag = CancelFlag()
         let result = await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Result, Never>) in
+            await withCheckedContinuation { (continuation: CheckedContinuation<T, Never>) in
                 DispatchQueue.global(qos: .utility).async {
-                    continuation.resume(returning: walk(path, options: options, isCancelled: { flag.isSet }))
+                    continuation.resume(returning: work(flag))
                 }
             }
         } onCancel: {

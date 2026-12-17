@@ -41,16 +41,6 @@ enum ProjectFolderFinder {
             return found.filter { seen.insert(SafetyGuard.realPath($0.0)).inserted }
         }.value
 
-        // A repository anywhere inside (a library checked out into vendor/, a package being worked on) means
-        // the folder is never moved, so it isn't listed either: the list never offers what the last step refuses.
-        let nested = await Task.detached(priority: .utility) { () -> Set<URL> in
-            let found = Mutex(Set<URL>())
-            DispatchQueue.concurrentPerform(iterations: matches.count) { i in
-                if containsNestedRepository(matches[i].0) { found.withLock { _ = $0.insert(matches[i].0) } }
-            }
-            return found.withLock { $0 }
-        }.value
-
         // Git status per repository in one batch (two git calls per repository, not per folder).
         let statuses = await Task.detached(priority: .utility) { () -> [URL: GitInspector.Status] in
             // The repository is looked up where the folder really is (links resolved), all the way up.
@@ -74,12 +64,31 @@ enum ProjectFolderFinder {
             }
             return all.withLock { $0 }
         }.value
+        // What git tracks is never listed, so it isn't searched for repositories either.
+        let untracked = matches.filter { statuses[$0.0] != .tracked }
+
+        // A repository anywhere inside (a library checked out into vendor/, a package being worked on) means
+        // the folder is never moved, so it isn't listed either: the list never offers what the last step refuses.
+        // Each search walks a whole folder, so they share the walk limiter and stop when the search is cancelled.
+        let nested = await withTaskGroup(of: URL?.self) { group in
+            for (url, _) in untracked {
+                group.addTask(priority: .utility) {
+                    await BulkWalker.limited { stop in
+                        containsNestedRepository(url, isCancelled: { stop.isSet }) ? url : nil
+                    }
+                }
+            }
+            var found = Set<URL>()
+            for await url in group { if let url { found.insert(url) } }
+            return found
+        }
+        guard !Task.isCancelled else { return [] }
 
         return await withTaskGroup(of: ProjectFolder?.self) { group in
-            for (url, rule) in matches {
+            for (url, rule) in untracked {
                 // A match without an answer is treated as unknown, never as "not in a repository".
                 let git = statuses[url] ?? .unanswered
-                if git == .tracked || nested.contains(url) { continue }
+                if nested.contains(url) { continue }
                 group.addTask(priority: .utility) {
                     // Measured off Swift's shared threads (`walkAsync` with its limiter): a blocking walk per match
                     // here starved the thread pool and hung on big searches.
@@ -124,29 +133,17 @@ enum ProjectFolderFinder {
         if let seen = folder.item.lastChanged {
             let modified = (try? folder.item.url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             let now = SizedItem(url: folder.item.url, bytes: 0, isDirectory: true, modified: modified,
-                                newest: SizeScanner.measureSync(folder.item.url).newest)
+                                newest: SizeScanner.measureSync(folder.item.url, measureFreeable: false).newest)
             if let changed = now.lastChanged, changed > seen { return false }
         }
         return true
     }
 
-    /// Bundles and document packages: an app's own files, a library, a project package. Never searched, never
-    /// moved from: removing a folder inside one breaks it. Names are compared folded, as the disk does.
-    static let packageSuffixes = [
-        ".app", ".appex", ".bundle", ".framework", ".plugin", ".xpc", ".kext", ".xcarchive", ".xcodeproj",
-        ".xcworkspace", ".playground", ".swiftpm", ".pkg", ".mpkg", ".photoslibrary", ".musiclibrary", ".imovielibrary",
-        ".fcpbundle", ".logicx", ".band", ".key", ".pages", ".numbers", ".scriv", ".utm", ".vmwarevm", ".pvm",
-        ".sparsebundle", ".rtfd",
-    ]
-
-    /// A package: the system says so (a registered package type or the bundle bit), or the name ends in one of
-    /// `packageSuffixes`, or `SafetyGuard` would call it one (so nothing is listed that the last check refuses as
-    /// part of a package).
+    /// Bundles and document packages (an app's own files, a library, a project package) are never searched and
+    /// never moved from: removing a folder inside one breaks it. The same rule as the last check
+    /// (`SafetyGuard.isPackage`), so nothing is listed that the last check refuses as part of a package.
     static func isPackage(_ url: URL) -> Bool {
-        let name = SafetyGuard.fold(url.lastPathComponent)
-        if packageSuffixes.contains(where: { name.hasSuffix($0) && name.count > $0.count }) { return true }
-        if SafetyGuard.isPackageName(url.lastPathComponent) { return true }
-        return (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage == true
+        SafetyGuard.isPackage(url.standardizedFileURL.path(percentEncoded: false))
     }
 
     /// The folder is a package or sits inside one, at any level.
@@ -166,13 +163,16 @@ enum ProjectFolderFinder {
     /// `limit` folders, and says yes when it can't finish or can't read a folder: better to keep a folder than
     /// to guess. The checkouts SwiftPM and Xcode manage themselves (`.build/checkouts/<package>`,
     /// `SourcePackages/checkouts/<package>`) are git clones of published packages that the tool replaces at will,
-    /// so their `.git` doesn't count and they aren't searched.
-    static func containsNestedRepository(_ folder: URL, limit: Int = 1_000_000) -> Bool {
+    /// so their `.git` doesn't count and they aren't searched. Links are never followed (a link to another
+    /// repository is not inside, and a link loop can't trap the walk). A cancelled search also says yes.
+    static func containsNestedRepository(_ folder: URL, limit: Int = 1_000_000,
+                                         isCancelled: () -> Bool = { false }) -> Bool {
         let markers: Set<String> = [".git", ".hg", ".svn", ".jj"]
         var queue = [folder.standardizedFileURL.path(percentEncoded: false)]
         if queue[0].count > 1, queue[0].hasSuffix("/") { queue[0].removeLast() }
         var seen = 0
         while let current = queue.popLast() {
+            if isCancelled() { return true }
             if isToolManagedCheckout(current) { continue }
             // A folder it can't read could hide a repository: keep the whole thing.
             guard let dir = opendir(current) else { return true }
@@ -201,7 +201,7 @@ enum ProjectFolderFinder {
 
     /// `<…>/.build/checkouts/<package>` or `<…>/SourcePackages/checkouts/<package>`, compared folded.
     static func isToolManagedCheckout(_ path: String) -> Bool {
-        let parts = path.split(separator: "/").suffix(3).map { SafetyGuard.fold(String($0)) }
+        let parts = SafetyGuard.components(path).suffix(3).map(SafetyGuard.fold)
         return parts.count == 3 && parts[1] == "checkouts" && [".build", "sourcepackages"].contains(parts[0])
     }
 

@@ -207,33 +207,85 @@ struct SafetyGuard: Sendable {
     // MARK: Packages
 
     /// Folder endings that are packages even on a Mac without the app that registers them (Keynote, Scrivener, UTM…).
+    /// A name counts only when something comes before the ending: a folder called just `.bundle` (Ruby's Bundler
+    /// settings) or `.swiftpm` (SwiftPM's) is an ordinary folder. `ProjectFolderFinder` uses this list too.
     static let packageSuffixes = [".photoslibrary", ".photolibrary", ".musiclibrary", ".tvlibrary", ".imovielibrary",
                                   ".fcpbundle", ".logicx", ".band", ".app", ".framework", ".bundle", ".plugin", ".appex",
-                                  ".xcarchive", ".xcodeproj", ".xcworkspace", ".playground", ".vmwarevm", ".pvm", ".utm",
-                                  ".vbvm", ".sparsebundle", ".lrdata", ".key", ".pages", ".numbers", ".scriv", ".rtfd",
-                                  ".kext", ".dsym", ".docarchive"]
+                                  ".xpc", ".xcarchive", ".xcodeproj", ".xcworkspace", ".playground", ".swiftpm",
+                                  ".vmwarevm", ".pvm", ".utm", ".vbvm", ".sparsebundle", ".lrdata", ".key", ".pages",
+                                  ".numbers", ".scriv", ".rtfd", ".kext", ".dsym", ".docarchive", ".pkg", ".mpkg"]
+
+    /// Extensions macOS registers as package types that name ordinary folders far more often. `.dist` is an
+    /// installer distribution file (a file, never a folder package), while `app.dist` and `foo.dist` are the
+    /// output folders of build tools such as Nuitka.
+    static let notPackageExtensions: Set<String> = ["dist"]
 
     private static let packageExtensions = Mutex<[String: Bool]>([:])
 
     /// True when a folder with this name is a package, judged by its name only (fast enough for a walk): one of
-    /// `packageSuffixes`, or an extension macOS knows as a package type. Case is ignored.
+    /// `packageSuffixes` after at least one other character, or an extension macOS knows as a package type.
+    /// Case is ignored. A name ending in `.app` counts here; `isPackage` also looks inside it.
     static func isPackageName(_ name: String) -> Bool {
         let folded = fold(name)
-        if packageSuffixes.contains(where: { folded.hasSuffix($0) }) { return true }
+        if packageSuffixes.contains(where: { hasSuffix(folded, $0) }) { return true }
         guard let dot = folded.lastIndex(of: "."), dot != folded.startIndex else { return false }
         let ext = String(folded[folded.index(after: dot)...])
-        guard !ext.isEmpty, ext.count <= 40, !ext.contains(" ") else { return false }
+        guard !ext.isEmpty, ext.count <= 40, !ext.contains(" "), !notPackageExtensions.contains(ext) else { return false }
         if let known = packageExtensions.withLock({ $0[ext] }) { return known }
         let known = UTType(filenameExtension: ext, conformingTo: .package).map { !$0.isDynamic } ?? false
         packageExtensions.withLock { $0[ext] = known }
         return known
     }
 
-    /// True when the folder at `path` is a package: by name, or because macOS says so (its bundle bit).
+    /// `name` (folded) ends with `suffix` and has something before it.
+    private static func hasSuffix(_ name: String, _ suffix: String) -> Bool {
+        name.hasSuffix(suffix) && name.unicodeScalars.count > suffix.unicodeScalars.count
+    }
+
+    /// True when the folder at `path` is a package: by its name, or because its Finder bundle bit is set.
+    /// A folder named like an app (`linear.app`, `com.foo.app`, as projects and app data folders often are) is a
+    /// package only when it looks like one inside (`looksLikeAppBundle`) or has the bundle bit: every real app
+    /// has `Contents/` (a Mac app), `Info.plist` at the top (an iPhone or simulator app) or `Wrapper/` (an iPhone
+    /// app on a Mac). Not `URLResourceValues.isPackage`: it calls every folder ending in `.app` or `.dist` one.
+    /// (The walks for Large files and Duplicates judge by name and bundle bit only, so they skip every `.app`.)
     static func isPackage(_ path: String) -> Bool {
-        if isPackageName((path as NSString).lastPathComponent) { return true }
-        let values = try? URL(filePath: path, directoryHint: .isDirectory).resourceValues(forKeys: [.isPackageKey])
-        return values?.isPackage == true
+        let folded = fold((path as NSString).lastPathComponent)
+        if hasSuffix(folded, ".app") { return hasBundleBit(path) || looksLikeAppBundle(path) }
+        return isPackageName(folded) || hasBundleBit(path)
+    }
+
+    /// The folder holds what every app bundle has. Fails closed: a path that is missing, not a plain folder, or
+    /// can't be looked into counts as an app.
+    static func looksLikeAppBundle(_ path: String) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return true }
+        for marker in ["Contents", "Info.plist", "Wrapper", "WrappedBundle", "_CodeSignature"] {
+            var child = stat()
+            if lstat(path + "/" + marker, &child) == 0 || errno != ENOENT { return true }
+        }
+        return false
+    }
+
+    /// ATTR_CMN_FNDRINFO and the kHasBundle Finder flag (big-endian at byte 8 of the Finder info).
+    static let finderInfoAttribute: UInt32 = 0x0000_4000
+    static let hasBundleFlag: UInt16 = 0x2000
+
+    /// The Finder bundle bit, which makes any folder a package whatever its name. Never follows a link.
+    static func hasBundleBit(_ path: String) -> Bool {
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.commonattr = finderInfoAttribute
+        var buffer = [UInt8](repeating: 0, count: 4 + 32)
+        guard getattrlist(path, &request, &buffer, buffer.count, UInt32(FSOPT_NOFOLLOW)) == 0 else { return false }
+        return bundleFlag(buffer[4...])
+    }
+
+    /// The kHasBundle flag of 32 bytes of Finder info, which the file system returns as stored (big-endian).
+    static func bundleFlag(_ finderInfo: ArraySlice<UInt8>) -> Bool {
+        guard finderInfo.count >= 10 else { return false }
+        let start = finderInfo.startIndex
+        let flags = UInt16(finderInfo[start + 8]) << 8 | UInt16(finderInfo[start + 9])
+        return flags & hasBundleFlag != 0
     }
 
     /// The path as written (standardized, no links resolved), spelled the way `realPath` spells /private.
@@ -264,8 +316,9 @@ struct SafetyGuard: Sendable {
     /// system's own /var, /tmp and /etc links don't.
     static func isLinked(_ url: URL) -> Bool {
         var path = ""
-        for component in url.standardizedFileURL.path(percentEncoded: false).split(separator: "/") {
-            path += "/" + component
+        // Split at every "/" scalar: a combining mark right after "/" would hide it from a split by Character.
+        for component in url.standardizedFileURL.path(percentEncoded: false).unicodeScalars.split(separator: "/") {
+            path += "/" + String(String.UnicodeScalarView(component))
             var info = stat()
             guard lstat(path, &info) == 0 else { return false }
             if info.st_mode & S_IFMT == S_IFLNK, !["/var", "/tmp", "/etc"].contains(path) { return true }
