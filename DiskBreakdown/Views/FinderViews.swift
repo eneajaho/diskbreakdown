@@ -221,6 +221,15 @@ struct LargeFilesCharts: View {
 struct ProjectFolderList: View {
     @Environment(AppModel.self) private var model
 
+    private func gitNote(_ status: GitInspector.Status) -> String {
+        switch status {
+        case .ignoredAndUntracked: "ignored by git"
+        case .notInRepository: "not in git"
+        case .unanswered: "git could not check it"
+        case .untrackedNotIgnored, .tracked: "not ignored by git"
+        }
+    }
+
     var body: some View {
         @Bindable var model = model
         List(model.projectJunk) { folder in
@@ -241,7 +250,7 @@ struct ProjectFolderList: View {
                         }
                     }
                     Text("\(folder.rule.ecosystem) · rebuild with \(folder.rule.regenerate)"
-                         + (folder.git == .ignoredAndUntracked ? " · ignored by git" : folder.git == .unknown ? " · not in git" : " · not ignored by git")
+                         + " · " + gitNote(folder.git)
                          + (folder.rule.note.map { " · \($0)" } ?? ""))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     Text(folder.item.url.deletingLastPathComponent().path(percentEncoded: false)

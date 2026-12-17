@@ -77,6 +77,15 @@ struct CleanupTarget: Identifiable, Sendable, Equatable {
     /// Hide direct children that are another target's location (so "App caches" does not count Yarn twice).
     var excludesOtherTargets = false
 
+    /// Whether the measured size is space the user can get back here. A fixed command picks what it removes
+    /// itself, so the folder's size would promise too much; a place DiskBreakdown only measures frees nothing here.
+    var countsAsReclaimable: Bool { action == .trashChildren && safety != .manual }
+
+    /// What cleaning every target of one safety level gives back: only targets that count as reclaimable.
+    static func reclaimable(_ safety: Safety, in targets: [CleanupTarget], frees: (CleanupTarget) -> Int64) -> Int64 {
+        targets.filter { $0.countsAsReclaimable && $0.safety == safety }.reduce(0) { $0 + frees($1) }
+    }
+
     func roots(home: URL) -> [URL] {
         relativePaths.flatMap { path -> [URL] in
             if path.hasPrefix(Self.userCachePrefix) {
@@ -134,9 +143,9 @@ extension CleanupTarget {
           "Dyld and other caches the simulators build at boot.", "Rebuilt the next time a simulator boots (the first boot is slower)."),
         CleanupTarget(
             id: "simulator-unavailable", title: "Simulator devices", group: .developer, symbol: "iphone.slash",
-            relativePaths: ["Library/Developer/CoreSimulator/Devices"], safety: .safe,
+            relativePaths: ["Library/Developer/CoreSimulator/Devices"], safety: .review,
             action: .command(.deleteUnavailableSimulators),
-            explanation: "Every simulator device with its apps and data. The button removes only devices whose iOS or watchOS runtime is no longer installed.",
+            explanation: "Every simulator device with its apps and data. The button removes only devices whose iOS or watchOS runtime is no longer installed, so less than this size may come back, or nothing.",
             consequence: "Runs `xcrun simctl delete unavailable`. To remove others, use Xcode → Window → Devices and Simulators; they are recreated on demand.",
             command: "xcrun simctl delete unavailable"),
         t("test-simulators", "Xcode test simulators", .developer, "checkmark.seal", ["Library/Developer/XCTestDevices", "Library/Developer/XCPGDevices"], .safe,

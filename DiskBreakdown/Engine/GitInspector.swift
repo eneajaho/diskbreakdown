@@ -13,49 +13,75 @@ enum GitInspector {
         case tracked
         /// Not ignored, nothing tracked (new, uncommitted folder).
         case untrackedNotIgnored
-        /// Not in a repository, or git could not answer.
-        case unknown
+        /// No repository at or above the folder: the rule's own no-git level applies.
+        case notInRepository
+        /// In a repository, but git is not installed, failed or took too long. Nothing is known, so nothing is safe.
+        case unanswered
     }
 
     static let gitPath = "/usr/bin/git"
 
-    /// The nearest folder at or above `folder` (not above `limit`) that contains `.git`.
-    static func repositoryRoot(for folder: URL, limit: URL) -> URL? {
-        let limitPath = limit.standardizedFileURL.path
-        var current = folder.standardizedFileURL
-        while current.path == limitPath || current.path.hasPrefix(limitPath.hasSuffix("/") ? limitPath : limitPath + "/") {
-            if FileManager.default.fileExists(atPath: current.appending(path: ".git").path) { return current }
-            let parent = current.deletingLastPathComponent()
-            if parent.path == current.path { break }
-            current = parent
+    /// Whether Xcode or the Command Line Tools are installed, asked once. Without them /usr/bin/git is only a
+    /// stand-in that opens Apple's installer, so git is never run then.
+    static let isInstalled = developerToolsInstalled()
+
+    /// `xcode-select -p` exits 0 when developer tools are installed, and opens nothing when they aren't.
+    static func developerToolsInstalled(checker: String = "/usr/bin/xcode-select") -> Bool {
+        let process = Process()
+        process.executableURL = URL(filePath: checker)
+        process.arguments = ["-p"]
+        process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    /// The nearest folder at or above `folder` that contains `.git` (a folder, or a file in a worktree or
+    /// submodule). Goes all the way up, past the folder a search started in, because that may itself be inside
+    /// a repository. Pass a real path (links resolved), so the repository is where the folder really is.
+    /// Walks path text, not URLs: going up from some URLs (one listed by `contentsOfDirectory`) never stops at "/".
+    static func repositoryRoot(for folder: URL) -> URL? {
+        var path = folder.standardizedFileURL.path(percentEncoded: false)
+        while !path.isEmpty {
+            if FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(".git")) {
+                return URL(filePath: path, directoryHint: .isDirectory)
+            }
+            let parent = (path as NSString).deletingLastPathComponent
+            if parent == path { return nil }
+            path = parent
         }
         return nil
     }
 
-    static func status(of folder: URL, repoRoot: URL) -> Status {
-        guard FileManager.default.isExecutableFile(atPath: gitPath) else { return .unknown }
+    static func status(of folder: URL, repoRoot: URL, toolsInstalled: Bool = isInstalled) -> Status {
+        guard toolsInstalled, FileManager.default.isExecutableFile(atPath: gitPath) else { return .unanswered }
         let root = repoRoot.standardizedFileURL.path
         let path = folder.standardizedFileURL.path
-        guard path.hasPrefix(root + "/") else { return .unknown }
+        guard path.hasPrefix(root + "/") else { return .unanswered }
         let relative = String(path.dropFirst(root.count + 1))
 
-        guard let tracked = run(["--literal-pathspecs", "ls-files", "-z", "--", relative], cwd: repoRoot) else { return .unknown }
-        if tracked.status != 0 { return .unknown }
+        guard let tracked = run(["--literal-pathspecs", "ls-files", "-z", "--", relative], cwd: repoRoot,
+                                toolsInstalled: toolsInstalled) else { return .unanswered }
+        if tracked.status != 0 { return .unanswered }
         if !tracked.output.isEmpty { return .tracked }
 
-        guard let ignored = run(["check-ignore", "-q", "--", relative + "/"], cwd: repoRoot) else { return .unknown }
+        guard let ignored = run(["check-ignore", "-q", "--", relative + "/"], cwd: repoRoot,
+                                toolsInstalled: toolsInstalled) else { return .unanswered }
         switch ignored.status {
         case 0: return .ignoredAndUntracked
         case 1: return .untrackedNotIgnored
-        default: return .unknown
+        default: return .unanswered
         }
     }
 
     /// The status of many folders of one repository with two git calls in total (a search finds hundreds of
-    /// folders; two calls each took most of a minute).
-    static func statuses(of folders: [URL], repoRoot: URL) -> [URL: Status] {
-        var result = Dictionary(uniqueKeysWithValues: folders.map { ($0, Status.unknown) })
-        guard FileManager.default.isExecutableFile(atPath: gitPath) else { return result }
+    /// folders; two calls each took most of a minute). A folder git gives no answer for stays `.unanswered`.
+    static func statuses(of folders: [URL], repoRoot: URL, toolsInstalled: Bool = isInstalled) -> [URL: Status] {
+        var result = Dictionary(folders.map { ($0, Status.unanswered) }) { first, _ in first }
+        guard toolsInstalled, FileManager.default.isExecutableFile(atPath: gitPath) else { return result }
         let root = repoRoot.standardizedFileURL.path
         var relative: [String: URL] = [:]
         for folder in folders {
@@ -66,7 +92,7 @@ enum GitInspector {
         guard !relative.isEmpty else { return result }
         let paths = relative.keys.sorted()
 
-        guard let tracked = run(["--literal-pathspecs", "ls-files", "-z", "--"] + paths, cwd: repoRoot),
+        guard let tracked = run(["--literal-pathspecs", "ls-files", "-z", "--"] + paths, cwd: repoRoot, toolsInstalled: toolsInstalled),
               tracked.status == 0 else { return result }
         var trackedFolders = Set<String>()
         for file in tracked.output.split(separator: 0).map({ String(decoding: $0, as: UTF8.self) }) {
@@ -82,7 +108,8 @@ enum GitInspector {
 
         let rest = paths.filter { !trackedFolders.contains($0) }
         let input = Data(rest.map { $0 + "/" }.joined(separator: "\0").utf8) + Data([0])
-        guard !rest.isEmpty, let ignored = run(["check-ignore", "-z", "--stdin"], cwd: repoRoot, input: input),
+        guard !rest.isEmpty, let ignored = run(["check-ignore", "-z", "--stdin"], cwd: repoRoot, input: input,
+                                               toolsInstalled: toolsInstalled),
               ignored.status == 0 || ignored.status == 1 else { return result }
         let ignoredPaths = Set(ignored.output.split(separator: 0).map {
             String(decoding: $0, as: UTF8.self).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -116,9 +143,10 @@ enum GitInspector {
         }
     }
 
-    /// The state of the worktree (or repository) checked out in `folder`, or nil when it isn't one or git can't say.
-    static func worktreeState(_ folder: URL) -> WorktreeState? {
-        guard FileManager.default.isExecutableFile(atPath: gitPath),
+    /// The state of the worktree (or repository) checked out in `folder`, or nil when it isn't one or git can't say
+    /// (also when developer tools aren't installed: the row then says git couldn't check it).
+    static func worktreeState(_ folder: URL, toolsInstalled: Bool = isInstalled) -> WorktreeState? {
+        guard toolsInstalled, FileManager.default.isExecutableFile(atPath: gitPath),
               FileManager.default.fileExists(atPath: folder.appending(path: ".git").path),
               let head = run(["rev-parse", "--abbrev-ref", "HEAD"], cwd: folder), head.status == 0,
               // No list of filter drivers, no status: git status must never run with a driver left on.
@@ -170,8 +198,10 @@ enum GitInspector {
         "-c", "protocol.allow=never", "-c", "core.sshCommand=false", "-c", "fetch.recurseSubmodules=false",
     ]
 
+    /// Runs git, or answers nil without running anything when developer tools aren't installed (`toolsInstalled`).
     static func run(_ arguments: [String], cwd: URL, timeout: TimeInterval = 5, input: Data? = nil,
-                    config: [(key: String, value: String)] = []) -> Result? {
+                    config: [(key: String, value: String)] = [], toolsInstalled: Bool = isInstalled) -> Result? {
+        guard toolsInstalled else { return nil }
         let process = Process()
         process.executableURL = URL(filePath: gitPath)
         process.arguments = fixedArguments + arguments

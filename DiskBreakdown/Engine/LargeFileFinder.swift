@@ -18,14 +18,24 @@ enum LargeFileFinder {
             .map { SizedItem(url: URL(filePath: $0.path), bytes: $0.bytes, isDirectory: false, modified: $0.modified) }
     }
 
-    /// Development folders that exist in the home folder.
+    /// Development folders that exist in the home folder, each once and spelled as on disk.
     static func defaultProjectRoots(home: URL) -> [URL] {
-        // Everywhere code usually lives, including the extra checkouts coding agents make. A folder inside another
-        // one in the list is dropped, so nothing is searched twice.
+        // Everywhere code usually lives, including the extra checkouts coding agents make. Most Macs don't tell
+        // upper and lower case apart, so "Code" and "code" can be one folder: each is kept once (by its canonical
+        // path), with the name the disk uses. A folder inside another one in the list is dropped, so nothing is
+        // searched twice. The path stays as written otherwise, so a root reached through a link still counts as linked.
+        var seen = Set<String>()
         let candidates = ["Desktop", "Documents", "Developer", "Projects", "Code", "code", "dev", "src", "repos", "GitHub",
                           ".t3/worktrees", ".codex/worktrees", ".cursor/worktrees"]
             .map { home.appending(path: $0, directoryHint: .isDirectory) }
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
+            .compactMap { url -> URL? in
+                guard let canonical = try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath,
+                      seen.insert(canonical).inserted else { return nil }
+                let diskName = (canonical as NSString).lastPathComponent
+                guard diskName != url.lastPathComponent,
+                      SafetyGuard.fold(diskName) == SafetyGuard.fold(url.lastPathComponent) else { return url }
+                return url.deletingLastPathComponent().appending(path: diskName, directoryHint: .isDirectory)
+            }
         let paths = candidates.map(SafetyGuard.realPath)
         return zip(candidates, paths).filter { _, path in
             !paths.contains { other in other != path && path.hasPrefix(other + "/") }

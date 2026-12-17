@@ -10,7 +10,14 @@ struct ProjectFolder: Identifiable, Sendable, Equatable, Hashable {
     /// Changed in the last 10 minutes: a build or install may be running.
     let recentlyChanged: Bool
 
-    var safety: Safety { git == .ignoredAndUntracked ? rule.safety : rule.safetyWithoutGit }
+    var safety: Safety {
+        switch git {
+        case .ignoredAndUntracked: rule.safety
+        case .notInRepository, .untrackedNotIgnored: rule.safetyWithoutGit
+        // In a repository git couldn't answer for, nothing is known, so nothing may be called safe.
+        case .unanswered, .tracked: .review
+        }
+    }
     /// Preselected only when safe and not being written right now.
     /// Never when it is reached through a link: the user decides, and the confirmation list shows where it really is.
     var preselect: Bool { safety == .safe && !recentlyChanged && !SafetyGuard.isLinked(item.url) }
@@ -21,34 +28,47 @@ struct ProjectFolder: Identifiable, Sendable, Equatable, Hashable {
 
 enum ProjectFolderFinder {
     /// Searches `roots` (up to `maxDepth` levels) for folders matching `ProjectFolderRule.rules`, measures them,
-    /// and drops anything git tracks. Largest first.
-    static func find(under roots: [URL], maxDepth: Int = 8, cache: DirSizeCache? = nil) async -> [ProjectFolder] {
-        let matches = await Task.detached(priority: .utility) { () -> [(URL, ProjectFolderRule, URL)] in
-            var found: [(URL, ProjectFolderRule, URL)] = []
-            for root in roots { walk(root, root: root, depth: 0, maxDepth: maxDepth, into: &found) }
-            return found
+    /// and drops anything git tracks. Largest first. `home` is where a dotfiles repository would live;
+    /// `toolsInstalled` says whether git may run at all (tests pass false to act as a Mac without developer tools).
+    static func find(under roots: [URL], maxDepth: Int = 8, cache: DirSizeCache? = nil,
+                     home: URL = URL(filePath: NSHomeDirectory(), directoryHint: .isDirectory),
+                     toolsInstalled: Bool = GitInspector.isInstalled) async -> [ProjectFolder] {
+        let matches = await Task.detached(priority: .utility) { () -> [(URL, ProjectFolderRule)] in
+            var found: [(URL, ProjectFolderRule)] = []
+            for root in roots { walk(root, depth: 0, maxDepth: maxDepth, into: &found) }
+            // Search folders may overlap (one inside another, or a link to one), so a folder can turn up twice.
+            var seen = Set<String>()
+            return found.filter { seen.insert(SafetyGuard.realPath($0.0)).inserted }
         }.value
 
         // Git status per repository in one batch (two git calls per repository, not per folder).
         let statuses = await Task.detached(priority: .utility) { () -> [URL: GitInspector.Status] in
-            var byRepo: [URL: [URL]] = [:]
-            for (url, _, root) in matches {
-                if let repo = GitInspector.repositoryRoot(for: url.deletingLastPathComponent(), limit: root) {
-                    byRepo[repo, default: []].append(url)
+            // The repository is looked up where the folder really is (links resolved), all the way up.
+            var byRepo: [URL: [(url: URL, real: URL)]] = [:]
+            var outside: [URL: GitInspector.Status] = [:]
+            for (url, _) in matches {
+                let real = URL(filePath: SafetyGuard.realPath(url), directoryHint: .isDirectory)
+                if let repo = GitInspector.repositoryRoot(for: real.deletingLastPathComponent()) {
+                    byRepo[repo, default: []].append((url, real))
+                } else {
+                    outside[url] = .notInRepository
                 }
             }
             let repos = Array(byRepo)
-            let all = Mutex<[URL: GitInspector.Status]>([:])
+            let all = Mutex(outside)
             DispatchQueue.concurrentPerform(iterations: repos.count) { i in
-                let found = GitInspector.statuses(of: repos[i].value, repoRoot: repos[i].key)
-                all.withLock { $0.merge(found) { $1 } }
+                let (repo, folders) = repos[i]
+                let found = GitInspector.statuses(of: folders.map(\.real), repoRoot: repo, toolsInstalled: toolsInstalled)
+                let mapped = folders.map { ($0.url, judged(found[$0.real] ?? .unanswered, repo: repo, home: home)) }
+                all.withLock { $0.merge(mapped) { $1 } }
             }
             return all.withLock { $0 }
         }.value
 
         return await withTaskGroup(of: ProjectFolder?.self) { group in
-            for (url, rule, _) in matches {
-                let git = statuses[url] ?? .unknown
+            for (url, rule) in matches {
+                // A match without an answer is treated as unknown, never as "not in a repository".
+                let git = statuses[url] ?? .unanswered
                 if git == .tracked { continue }
                 group.addTask(priority: .utility) {
                     // Measured off Swift's shared threads (`walkAsync` with its limiter): a blocking walk per match
@@ -68,17 +88,20 @@ enum ProjectFolderFinder {
     }
 
     /// Checks one candidate again right before it goes to the Trash (the scan may be minutes old).
-    static func revalidate(_ folder: ProjectFolder, scanRoots: [URL]) -> Bool {
+    static func revalidate(_ folder: ProjectFolder, scanRoots: [URL],
+                           home: URL = URL(filePath: NSHomeDirectory(), directoryHint: .isDirectory),
+                           toolsInstalled: Bool = GitInspector.isInstalled) -> Bool {
         // The project folder: one level up for "node_modules", two for "Carthage/Build".
         let levels = folder.rule.name.split(separator: "/").count
         let parent = (0..<levels).reduce(folder.item.url) { url, _ in url.deletingLastPathComponent() }
         let parentPath = parent.standardizedFileURL.path
-        guard let root = scanRoots.first(where: { root in
+        guard scanRoots.contains(where: { root in
                   let rootPath = root.standardizedFileURL.path
                   return parentPath == rootPath || parentPath.hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/")
               }),
               matchedRule(for: folder.item.url, parent: parent) == folder.rule,
-              let fresh = evaluate(folder.item.url, rule: folder.rule, scanRoot: root, measure: false) else { return false }
+              let fresh = evaluate(folder.item.url, rule: folder.rule, home: home, toolsInstalled: toolsInstalled,
+                                   measure: false) else { return false }
         return fresh.git != .tracked && fresh.safety == folder.safety
     }
 
@@ -108,8 +131,7 @@ enum ProjectFolderFinder {
 
     // MARK: Walking
 
-    private static func walk(_ folder: URL, root: URL, depth: Int, maxDepth: Int,
-                             into found: inout [(URL, ProjectFolderRule, URL)]) {
+    private static func walk(_ folder: URL, depth: Int, maxDepth: Int, into found: inout [(URL, ProjectFolderRule)]) {
         guard depth <= maxDepth, !Task.isCancelled else { return }
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: []) else { return }
@@ -118,20 +140,20 @@ enum ProjectFolderFinder {
             var matched = false
             if !ProjectFolderRule.neverRegenerable.contains(name) {
                 if let rule = matchedRule(for: entry, parent: folder) {
-                    found.append((entry, rule, root))
+                    found.append((entry, rule))
                     matched = true
                 } else {
                     // Sub-path rules ("Carthage/Build", ".angular/cache") rooted at this entry.
                     for subRule in subPathRules where NamePattern.matches(name, subRule.firstComponent) {
                         let candidate = folder.appending(path: subRule.name, directoryHint: .isDirectory)
                         if let rule = matchedRule(for: candidate, parent: folder), !found.contains(where: { $0.0 == candidate }) {
-                            found.append((candidate, rule, root))
+                            found.append((candidate, rule))
                         }
                     }
                 }
             }
             if matched || ProjectFolderRule.doNotDescend.contains(name) { continue }
-            walk(entry, root: root, depth: depth + 1, maxDepth: maxDepth, into: &found)
+            walk(entry, depth: depth + 1, maxDepth: maxDepth, into: &found)
         }
     }
 
@@ -165,11 +187,13 @@ enum ProjectFolderFinder {
         return nil
     }
 
-    private static func evaluate(_ url: URL, rule: ProjectFolderRule, scanRoot: URL, measure: Bool = true) -> ProjectFolder? {
-        let parent = url.deletingLastPathComponent()
-        var git = GitInspector.Status.unknown
-        if let repo = GitInspector.repositoryRoot(for: parent, limit: scanRoot) {
-            git = GitInspector.status(of: url, repoRoot: repo)
+    private static func evaluate(_ url: URL, rule: ProjectFolderRule, home: URL, toolsInstalled: Bool,
+                                 measure: Bool = true) -> ProjectFolder? {
+        // Links in parent folders are resolved first: the repository is where the folder really is.
+        let real = URL(filePath: SafetyGuard.realPath(url), directoryHint: .isDirectory)
+        var git = GitInspector.Status.notInRepository
+        if let repo = GitInspector.repositoryRoot(for: real.deletingLastPathComponent()) {
+            git = judged(GitInspector.status(of: real, repoRoot: repo, toolsInstalled: toolsInstalled), repo: repo, home: home)
         }
         if git == .tracked { return nil }
         let values = try? url.resourceValues(forKeys: [.contentModificationDateKey])
@@ -179,6 +203,14 @@ enum ProjectFolderFinder {
         return ProjectFolder(item: SizedItem(url: url, bytes: size.bytes, isDirectory: true, modified: modified,
                                              freeable: size.freeable),
                              rule: rule, git: git, recentlyChanged: recent)
+    }
+
+    /// A dotfiles repository at the home folder (`git init` in ~ with a `.gitignore` of `*`) calls everything
+    /// ignored, which says nothing about a project: there, "ignored" counts as not being in git. What it tracks
+    /// stays tracked, and a question it couldn't answer stays unanswered.
+    static func judged(_ status: GitInspector.Status, repo: URL, home: URL) -> GitInspector.Status {
+        guard status == .ignoredAndUntracked, SafetyGuard.realPath(repo) == SafetyGuard.realPath(home) else { return status }
+        return .notInRepository
     }
 
     // MARK: Checks

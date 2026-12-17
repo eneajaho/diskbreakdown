@@ -17,7 +17,8 @@ struct ProjectFolderRule: Sendable, Equatable {
     let regenerate: String
     /// Level when git confirms the folder is ignored and holds no tracked file.
     let safety: Safety
-    /// Level when the project is not in git or git could not be run.
+    /// Level when the project is not in git, or git says the folder is neither ignored nor tracked. When git
+    /// could not answer (not installed, failed, too slow) the level is always "Review first".
     let safetyWithoutGit: Safety
     var note: String?
 

@@ -354,6 +354,182 @@ struct ProjectFolderTests {
         #expect(batch[folders[1]] == .untrackedNotIgnored)
     }
 
+    @Test func oneFolderIsNotSearchedTwiceOnACaseInsensitiveDisk() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try FileManager.default.createDirectory(at: box.home.appending(path: "code"), withIntermediateDirectories: true)
+        // Only meaningful where the disk ignores case, as most Macs' disks do.
+        guard FileManager.default.fileExists(atPath: box.home.appending(path: "Code").path) else { return }
+        let roots = LargeFileFinder.defaultProjectRoots(home: box.home)
+        #expect(roots.filter { $0.lastPathComponent.lowercased() == "code" }.count == 1, "\(roots)")
+        #expect(roots.contains { $0.lastPathComponent == "code" }) // the name as it is on disk
+    }
+
+    @Test func overlappingSearchFoldersListEachFolderOnce() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.file("dev/web/package.json", bytes: 10)
+        try box.file("dev/web/node_modules/.package-lock.json", bytes: 10)
+        try box.file("dev/web/node_modules/lib/index.js", bytes: 50_000)
+        let found = await ProjectFolderFinder.find(under: [box.home.appending(path: "dev"), box.home.appending(path: "dev/web")])
+        #expect(names(found) == ["web/node_modules"])
+        #expect(found.count == 1)
+    }
+
+    /// The search folder may be a subfolder of a repository: what git tracks there is still off limits.
+    @Test func trackedFoldersAreNotListedWhenTheSearchStartsInsideTheRepository() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let repo = box.home.appending(path: "dev/mono")
+        try box.file("dev/mono/packages/web/package.json", bytes: 10)
+        try box.file("dev/mono/packages/web/dist/out.js", bytes: 10_000)
+        #expect(GitInspector.run(["init", "-q"], cwd: repo)?.status == 0)
+        #expect(GitInspector.run(["add", "-f", "."], cwd: repo)?.status == 0)
+        let found = await ProjectFolderFinder.find(under: [repo.appending(path: "packages")])
+        #expect(found.isEmpty)
+    }
+
+    /// Looking up the repository goes to "/" and stops there, whatever form the folder's URL has.
+    @Test(.timeLimit(.minutes(1))) func lookingForARepositoryAlwaysStops() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let listed = try FileManager.default.contentsOfDirectory(at: box.home.appending(path: "dev"), includingPropertiesForKeys: nil)
+        let web = try #require(listed.first { $0.lastPathComponent == "web" })
+        #expect(GitInspector.repositoryRoot(for: web) == nil)
+        #expect(GitInspector.run(["init", "-q"], cwd: box.home.appending(path: "dev"))?.status == 0)
+        let root = try #require(GitInspector.repositoryRoot(for: web))
+        #expect(SafetyGuard.realPath(root) == SafetyGuard.realPath(box.home.appending(path: "dev")))
+    }
+
+    /// The same through a link into a repository. The search lists nothing reached through a link (the folders
+    /// the disk lists are spelled where they really are), so the last check before the Trash is what must see it.
+    @Test func trackedFoldersAreRefusedThroughALinkedFolder() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let repo = box.home.appending(path: "dev/mono")
+        try box.file("dev/mono/packages/web/package.json", bytes: 10)
+        try box.file("dev/mono/packages/web/dist/out.js", bytes: 10_000)
+        #expect(GitInspector.run(["init", "-q"], cwd: repo)?.status == 0)
+        #expect(GitInspector.run(["add", "-f", "."], cwd: repo)?.status == 0)
+        let link = box.home.appending(path: "linked")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: repo.appending(path: "packages"))
+        let web = link.appending(path: "web", directoryHint: .isDirectory)
+        #expect(await ProjectFolderFinder.find(under: [web]).isEmpty)
+
+        let dist = web.appending(path: "dist", directoryHint: .isDirectory)
+        let rule = try #require(ProjectFolderFinder.matchedRule(for: dist, parent: web))
+        let folder = ProjectFolder(item: SizedItem(url: dist, bytes: 10_000, isDirectory: true, modified: nil),
+                                   rule: rule, git: .notInRepository, recentlyChanged: false)
+        #expect(!ProjectFolderFinder.revalidate(folder, scanRoots: [link]))
+        // Once git no longer tracks it, the same folder passes, so the check did reach it.
+        #expect(GitInspector.run(["rm", "-r", "-q", "--cached", "packages/web/dist"], cwd: repo)?.status == 0)
+        #expect(ProjectFolderFinder.revalidate(folder, scanRoots: [link]))
+    }
+
+    /// A worktree or submodule has a `.git` file, not a folder: it still marks the repository.
+    @Test func aWorktreeSearchedFromInsideStillCountsAsARepository() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let repo = box.home.appending(path: "dev/app")
+        try box.file("dev/app/README.md", bytes: 10)
+        let id = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+        #expect(GitInspector.run(["init", "-q", "-b", "main"], cwd: repo)?.status == 0)
+        #expect(GitInspector.run(["add", "README.md"], cwd: repo)?.status == 0)
+        #expect(GitInspector.run(id + ["commit", "-q", "-m", "first"], cwd: repo)?.status == 0)
+        let tree = box.home.appending(path: "trees/feature")
+        #expect(GitInspector.run(["worktree", "add", "-q", "-b", "feature", tree.path], cwd: repo)?.status == 0)
+        try box.file("trees/feature/packages/web/package.json", bytes: 10)
+        try box.file("trees/feature/packages/web/dist/out.js", bytes: 10_000)
+        #expect(GitInspector.run(["add", "-f", "."], cwd: tree)?.status == 0)
+        let found = await ProjectFolderFinder.find(under: [tree.appending(path: "packages")])
+        #expect(found.isEmpty)
+    }
+
+    /// People keep dotfiles in a repository at the home folder that ignores everything else.
+    /// "Ignored" there says nothing about a project, so it must not turn a generic name into "safe".
+    @Test func aDotfilesRepositoryDoesNotMakeGenericFoldersSafe() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        #expect(GitInspector.run(["init", "-q"], cwd: box.home)?.status == 0)
+        try Data("*\n".utf8).write(to: box.home.appending(path: ".gitignore"))
+        try box.file("dev/web/package.json", bytes: 10)
+        try box.file("dev/web/dist/out.js", bytes: 10_000)
+        let found = await ProjectFolderFinder.find(under: [box.home.appending(path: "dev")], home: box.home)
+        #expect(names(found) == ["web/dist"])
+        #expect(found.first?.git == .notInRepository)
+        #expect(found.first?.safety == .review)
+        // What the dotfiles repository tracks stays off limits.
+        #expect(GitInspector.run(["add", "-f", "dev/web/dist/out.js"], cwd: box.home)?.status == 0)
+        #expect(await ProjectFolderFinder.find(under: [box.home.appending(path: "dev")], home: box.home).isEmpty)
+    }
+
+    /// In a repository where git gives no answer, nothing is known, so nothing may be called safe.
+    @Test func aRepositoryGitCannotReadIsReviewOnly() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.file("dev/web/package.json", bytes: 10)
+        try box.file("dev/web/node_modules/.package-lock.json", bytes: 10)
+        try box.file("dev/web/node_modules/lib/index.js", bytes: 50_000)
+        try box.file("dev/web/.git/HEAD", bytes: 3) // a broken repository
+        let found = await ProjectFolderFinder.find(under: [box.home.appending(path: "dev")])
+        #expect(names(found) == ["web/node_modules"])
+        #expect(found.first?.git == .unanswered)
+        #expect(found.first?.safety == .review)
+        #expect(found.first?.preselect == false)
+        // Outside any repository the rule's own level applies.
+        try FileManager.default.removeItem(at: box.home.appending(path: "dev/web/.git"))
+        let plain = await ProjectFolderFinder.find(under: [box.home.appending(path: "dev")])
+        #expect(plain.first?.git == .notInRepository)
+        #expect(plain.first?.safety == .safe)
+    }
+
+    /// On a Mac without Xcode or the Command Line Tools, /usr/bin/git opens Apple's installer. It must not run then,
+    /// and a folder in a repository counts as unanswered, never as "not in a repository".
+    @Test func withoutDeveloperToolsGitNeverRunsAndNothingInARepositoryIsSafe() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        #expect(!GitInspector.developerToolsInstalled(checker: "/usr/bin/false"))
+        #expect(!GitInspector.developerToolsInstalled(checker: box.home.appending(path: "missing").path))
+        #expect(GitInspector.developerToolsInstalled(checker: "/usr/bin/true"))
+
+        let empty = box.home.appending(path: "dev/empty")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        #expect(GitInspector.run(["init", "-q"], cwd: empty, toolsInstalled: false) == nil)
+        #expect(!FileManager.default.fileExists(atPath: empty.appending(path: ".git").path))
+
+        let repo = box.home.appending(path: "dev/lib")
+        try box.file("dev/lib/package.json", bytes: 10)
+        try Data("dist/\n".utf8).write(to: try box.file("dev/lib/.gitignore", bytes: 0))
+        try box.file("dev/lib/dist/out.js", bytes: 10_000)
+        try box.file("dev/loose/package.json", bytes: 10)
+        try box.file("dev/loose/dist/out.js", bytes: 10_000)
+        #expect(GitInspector.run(["init", "-q"], cwd: repo)?.status == 0)
+        let dist = repo.appending(path: "dist", directoryHint: .isDirectory)
+        #expect(GitInspector.status(of: dist, repoRoot: repo, toolsInstalled: false) == .unanswered)
+        #expect(GitInspector.statuses(of: [dist], repoRoot: repo, toolsInstalled: false)[dist] == .unanswered)
+        #expect(GitInspector.worktreeState(repo, toolsInstalled: false) == nil)
+
+        let found = await ProjectFolderFinder.find(under: [box.home.appending(path: "dev")], toolsInstalled: false)
+        let lib = try #require(found.first { $0.item.url.path.contains("/lib/") })
+        let loose = try #require(found.first { $0.item.url.path.contains("/loose/") })
+        #expect(lib.git == .unanswered && lib.safety == .review && !lib.preselect)
+        #expect(loose.git == .notInRepository)
+        // With git available the same folder is known to be ignored, so it is safe.
+        let withGit = await ProjectFolderFinder.find(under: [box.home.appending(path: "dev")])
+        #expect(withGit.first { $0.item.url.path.contains("/lib/") }?.safety == .safe)
+        // The last check before the Trash says the same.
+        #expect(!ProjectFolderFinder.revalidate(try #require(withGit.first { $0.item.url.path.contains("/lib/") }),
+                                                scanRoots: [box.home.appending(path: "dev")], toolsInstalled: false))
+    }
+
+    @Test func theLastCheckAcceptsWhatTheSearchFoundAndRefusesWhatChanged() async throws {
+        let box = try Sandbox(); defer { box.remove() }
+        try box.file("dev/ng/angular.json", bytes: 10)
+        try box.file("dev/ng/.angular/cache/21.0.0/a.bin", bytes: 10_000)   // a rule with a sub-path
+        try box.file("dev/web/package.json", bytes: 10)
+        try box.file("dev/web/node_modules/.package-lock.json", bytes: 10)
+        try box.file("dev/web/node_modules/lib/index.js", bytes: 50_000)
+        let roots = [box.home.appending(path: "dev")]
+        let found = await ProjectFolderFinder.find(under: roots)
+        #expect(names(found) == ["web/node_modules", ".angular/.angular/cache"])
+        #expect(found.allSatisfy { ProjectFolderFinder.revalidate($0, scanRoots: roots) })
+
+        try FileManager.default.removeItem(at: box.home.appending(path: "dev/web/package.json"))
+        let web = try #require(found.first { $0.rule.name == "node_modules" })
+        #expect(!ProjectFolderFinder.revalidate(web, scanRoots: roots))
+    }
+
     @Test func cacheDirTagMustBeExact() throws {
         let box = try Sandbox(); defer { box.remove() }
         let good = try box.file("dev/a/CACHEDIR.TAG", bytes: 0)
@@ -386,6 +562,48 @@ struct CatalogTests {
                 #expect(!root.path.contains(".."))
             }
         }
+    }
+
+    /// A fixed command decides itself what it removes, so the folder's size is not what comes back.
+    @Test func onlyWhatCanGoToTheTrashCountsAsReclaimable() {
+        for target in CleanupTarget.catalog {
+            #expect(target.countsAsReclaimable == (target.action == .trashChildren && target.safety != .manual), "\(target.id)")
+            if case .command = target.action { #expect(target.safety != .safe, "\(target.id)") }
+        }
+        let simulators = CleanupTarget.catalog.first { $0.id == "simulator-unavailable" }
+        #expect(simulators?.safety == .review)
+        #expect(simulators?.countsAsReclaimable == false)
+    }
+
+    /// The safe and review totals add up only what the Trash can take.
+    @Test func totalsCountOnlyReclaimableTargets() {
+        let catalog = CleanupTarget.catalog
+        let everyGigabyte: (CleanupTarget) -> Int64 = { _ in 1_000_000_000 }
+        let safe = CleanupTarget.reclaimable(.safe, in: catalog, frees: everyGigabyte)
+        let review = CleanupTarget.reclaimable(.review, in: catalog, frees: everyGigabyte)
+        let expected = Int64(catalog.filter(\.countsAsReclaimable).count) * 1_000_000_000
+        #expect(safe + review == expected)
+        // Simulator devices (a fixed command) and manual places add nothing, however big they are.
+        let onlyUnreclaimable: (CleanupTarget) -> Int64 = { $0.countsAsReclaimable ? 0 : 50_000_000_000 }
+        #expect(CleanupTarget.reclaimable(.safe, in: catalog, frees: onlyUnreclaimable) == 0)
+        #expect(CleanupTarget.reclaimable(.review, in: catalog, frees: onlyUnreclaimable) == 0)
+        #expect(CleanupTarget.reclaimable(.manual, in: catalog, frees: everyGigabyte) == 0)
+    }
+
+    @Test func aCommandSaysWhatItFreed() {
+        let ok = CommandRunner.Result(status: 0, output: "")
+        #expect(CommandRunner.summary(.deleteUnavailableSimulators, result: ok, freed: 2_000_000_000).hasPrefix("Done. Removed "))
+        #expect(CommandRunner.summary(.deleteUnavailableSimulators, result: ok, freed: 0) == "Done. There was nothing to remove.")
+        #expect(CommandRunner.summary(.deleteUnavailableSimulators, result: ok, freed: -5) == "Done. There was nothing to remove.")
+        let failed = CommandRunner.Result(status: 72, output: "xcrun: error")
+        #expect(CommandRunner.summary(.deleteUnavailableSimulators, result: failed, freed: 0)
+                == "xcrun simctl delete unavailable failed (72): xcrun: error")
+    }
+
+    @Test func theDiskHasItsRealName() {
+        let volume = VolumeStatus.current()
+        #expect(volume?.name.isEmpty == false)
+        #expect(VolumeStatus(total: 1, available: 1, availableForImportantUsage: 1).name == "Macintosh HD")
     }
 
     @Test func manualTargetsHaveNoAction() {

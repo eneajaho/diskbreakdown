@@ -39,7 +39,7 @@ struct MenuBarView: View {
         VStack(alignment: .leading, spacing: 12) {
             if let volume = model.volume {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Macintosh HD").font(.caption).foregroundStyle(.secondary)
+                    Text(volume.name).font(.caption).foregroundStyle(.secondary)
                     HStack(alignment: .firstTextBaseline) {
                         Text("\(ByteFormat.string(volume.available)) free").font(.title3.bold()).monospacedDigit()
                         Spacer()

@@ -140,13 +140,16 @@ final class AppModel {
 
     func state(_ id: String) -> TargetState { states[id] ?? TargetState() }
 
-    /// What cleaning all targets would give back (excluding manual ones, which DiskBreakdown cannot clean). Files that share
-    /// space with copies elsewhere (pnpm's store, NuGet, the Photos library) count only their own blocks.
-    var cleanableTotal: Int64 {
-        targets.filter { $0.safety != .manual }.reduce(0) { $0 + state($1.id).frees }
+    /// What cleaning all targets would give back. Only places whose items go to the Trash count: manual ones
+    /// DiskBreakdown cannot clean, and a fixed command decides itself what it removes. Files that share space with
+    /// copies elsewhere (pnpm's store, NuGet, the Photos library) count only their own blocks.
+    var cleanableTotal: Int64 { safeTotal + reviewTotal }
+    var safeTotal: Int64 { reclaimable(.safe) }
+    var reviewTotal: Int64 { reclaimable(.review) }
+
+    private func reclaimable(_ safety: Safety) -> Int64 {
+        CleanupTarget.reclaimable(safety, in: targets) { state($0.id).frees }
     }
-    var safeTotal: Int64 { targets.filter { $0.safety == .safe }.reduce(0) { $0 + state($1.id).frees } }
-    var reviewTotal: Int64 { targets.filter { $0.safety == .review }.reduce(0) { $0 + state($1.id).frees } }
 
     /// Bytes measured in one group (manual targets included: they are real usage).
     func total(of group: TargetGroup) -> Int64 {
@@ -323,12 +326,13 @@ final class AppModel {
         projectScanning = true
         let roots = projectRoots
         let homePath = home.path(percentEncoded: false)
+        let home = home
         Task {
             // Unchanged folders (per the FSEvents journal) are not measured again.
             let cache = await Task.detached(priority: .utility) {
                 DirSizeCache.begin(root: homePath, fileURL: DirSizeCache.projectsFile)
             }.value
-            projectJunk = await ProjectFolderFinder.find(under: roots, cache: cache)
+            projectJunk = await ProjectFolderFinder.find(under: roots, cache: cache, home: home)
             Task.detached(priority: .utility) { cache.save() }
             let found = Set(projectJunk.map(\.id))
             projectSelected = projectSelected.intersection(found)
@@ -419,7 +423,7 @@ final class AppModel {
     /// Each folder is checked again (name, marker, signature, git) right before it moves.
     func trashProjectJunk(_ chosen: [ProjectFolder]) {
         let nested = chosen.filter { ProjectFolderFinder.containsNestedRepository($0.item.url) }
-        let still = chosen.filter { !nested.contains($0) && ProjectFolderFinder.revalidate($0, scanRoots: projectRoots) }
+        let still = chosen.filter { !nested.contains($0) && ProjectFolderFinder.revalidate($0, scanRoots: projectRoots, home: home) }
         let changed = chosen.filter { !still.contains($0) && !nested.contains($0) }
         trashService.log?.record(nested.map { .skipped($0.item.url, reason: "a git, Mercurial, Subversion or Jujutsu repository is inside; it may hold work that exists nowhere else") }
             + changed.map { .skipped($0.item.url, reason: "changed since the search (project file, signature or git state); search again") })
@@ -436,14 +440,14 @@ final class AppModel {
         refreshVolume()
     }
 
+    /// Runs the command, measures the place again and says what it freed (a command may find nothing to remove).
     func run(_ command: SafeCommand, for target: CleanupTarget) async {
+        let before = state(target.id).frees
         let result = await CommandRunner.run(command)
         trashService.log?.record(.command(command.displayString, status: result.status, output: result.output))
         logRevision += 1
-        lastMessage = result.status == 0
-            ? "Done: \(command.displayString)"
-            : "\(command.displayString) failed (\(result.status)): \(result.output.prefix(300))"
         await scan(target)
+        lastMessage = CommandRunner.summary(command, result: result, freed: before - state(target.id).frees)
         refreshVolume()
     }
 
@@ -500,7 +504,7 @@ final class AppModel {
 
     /// The biggest "review first" location, suggested once the safe part is done.
     var nextToReview: CleanupTarget? {
-        targets.filter { $0.safety == .review && state($0.id).total > 0 }
+        targets.filter { $0.safety == .review && $0.countsAsReclaimable && state($0.id).total > 0 }
             .max { state($0.id).total < state($1.id).total }
     }
 

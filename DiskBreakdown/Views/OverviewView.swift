@@ -65,7 +65,7 @@ struct DiskHeroCard: View {
         let percent = Int((volume.usedFraction * 100).rounded())
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Macintosh HD").font(.headline)
+                Text(volume.name).font(.headline)
                 Pill(text: "\(percent)% full", color: fullnessText, tint: fullnessTint)
                 Spacer()
                 Text("\(ByteFormat.string(volume.used)) of \(ByteFormat.string(volume.total)) used")
@@ -269,10 +269,11 @@ struct KPIRow: View {
     }
 
     private var reviewSizes: [Int64] {
-        model.targets.filter { $0.safety == .review }.map { model.state($0.id).total }.filter { $0 > 0 }.sorted(by: >)
+        model.targets.filter { $0.safety == .review && $0.countsAsReclaimable }.map { model.state($0.id).total }
+            .filter { $0 > 0 }.sorted(by: >)
     }
 
-    /// Quick Clean may move less than the safe total (simulators have their own button; running apps are skipped).
+    /// Quick Clean may move less than the safe total (running apps' and Apple's caches are not ticked).
     private var safeContext: AttributedString {
         let quick = model.quickCleanBytes
         if !model.isScanningAll, model.safeTotal - quick > 1_000_000_000 {

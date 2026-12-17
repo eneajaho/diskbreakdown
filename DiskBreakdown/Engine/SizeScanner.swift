@@ -101,6 +101,8 @@ struct VolumeStatus: Sendable, Equatable {
     let available: Int64
     /// What macOS can free by itself (purgeable space, local snapshots), included in "available for important usage".
     let availableForImportantUsage: Int64
+    /// The disk's name as Finder shows it.
+    var name = "Macintosh HD"
 
     var used: Int64 { total - available }
     var usedFraction: Double { total > 0 ? Double(used) / Double(total) : 0 }
@@ -109,11 +111,13 @@ struct VolumeStatus: Sendable, Equatable {
     static func current(for url: URL = URL(filePath: NSHomeDirectory())) -> VolumeStatus? {
         let keys: Set<URLResourceKey> = [
             .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey,
+            .volumeLocalizedNameKey,
         ]
         guard let v = try? url.resourceValues(forKeys: keys), let total = v.volumeTotalCapacity,
               let available = v.volumeAvailableCapacity else { return nil }
         return VolumeStatus(total: Int64(total), available: Int64(available),
-                            availableForImportantUsage: v.volumeAvailableCapacityForImportantUsage ?? Int64(available))
+                            availableForImportantUsage: v.volumeAvailableCapacityForImportantUsage ?? Int64(available),
+                            name: v.volumeLocalizedName ?? "Macintosh HD")
     }
 }
 

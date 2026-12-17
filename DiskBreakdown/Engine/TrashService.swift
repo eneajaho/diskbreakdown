@@ -119,6 +119,14 @@ extension TrashService {
 enum CommandRunner {
     struct Result: Sendable { let status: Int32; let output: String }
 
+    /// What to tell the user after `command` ran: what it freed (measured again afterwards), or why it failed.
+    static func summary(_ command: SafeCommand, result: Result, freed: Int64) -> String {
+        if result.status != 0 {
+            return "\(command.displayString) failed (\(result.status)): \(result.output.prefix(300))"
+        }
+        return freed > 0 ? "Done. Removed \(ByteFormat.string(freed))." : "Done. There was nothing to remove."
+    }
+
     static func run(_ command: SafeCommand) async -> Result {
         await Task.detached(priority: .userInitiated) {
             let process = Process()
