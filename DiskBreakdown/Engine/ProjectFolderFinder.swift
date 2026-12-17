@@ -7,7 +7,7 @@ struct ProjectFolder: Identifiable, Sendable, Equatable, Hashable {
     let item: SizedItem
     let rule: ProjectFolderRule
     let git: GitInspector.Status
-    /// Changed in the last 10 minutes: a build or install may be running.
+    /// Something inside changed in the last 10 minutes: a build or install may be running.
     let recentlyChanged: Bool
 
     var safety: Safety {
@@ -41,6 +41,16 @@ enum ProjectFolderFinder {
             return found.filter { seen.insert(SafetyGuard.realPath($0.0)).inserted }
         }.value
 
+        // A repository anywhere inside (a library checked out into vendor/, a package being worked on) means
+        // the folder is never moved, so it isn't listed either: the list never offers what the last step refuses.
+        let nested = await Task.detached(priority: .utility) { () -> Set<URL> in
+            let found = Mutex(Set<URL>())
+            DispatchQueue.concurrentPerform(iterations: matches.count) { i in
+                if containsNestedRepository(matches[i].0) { found.withLock { _ = $0.insert(matches[i].0) } }
+            }
+            return found.withLock { $0 }
+        }.value
+
         // Git status per repository in one batch (two git calls per repository, not per folder).
         let statuses = await Task.detached(priority: .utility) { () -> [URL: GitInspector.Status] in
             // The repository is looked up where the folder really is (links resolved), all the way up.
@@ -69,16 +79,17 @@ enum ProjectFolderFinder {
             for (url, rule) in matches {
                 // A match without an answer is treated as unknown, never as "not in a repository".
                 let git = statuses[url] ?? .unanswered
-                if git == .tracked { continue }
+                if git == .tracked || nested.contains(url) { continue }
                 group.addTask(priority: .utility) {
                     // Measured off Swift's shared threads (`walkAsync` with its limiter): a blocking walk per match
                     // here starved the thread pool and hung on big searches.
                     let size = await SizeScanner.measure(url, cache: cache)
                     let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                    return ProjectFolder(item: SizedItem(url: url, bytes: size.bytes, isDirectory: true,
-                                                         modified: modified, freeable: size.freeable),
-                                         rule: rule, git: git,
-                                         recentlyChanged: modified.map { Date.now.timeIntervalSince($0) < 600 } ?? false)
+                    // The newest change anywhere inside, not the folder's own date: a build writes deep down
+                    // (target/debug/deps) without touching the top folder.
+                    let item = SizedItem(url: url, bytes: size.bytes, isDirectory: true, modified: modified,
+                                         newest: size.newest, freeable: size.freeable)
+                    return ProjectFolder(item: item, rule: rule, git: git, recentlyChanged: isRecent(item.lastChanged))
                 }
             }
             var folders: [ProjectFolder] = []
@@ -87,10 +98,16 @@ enum ProjectFolderFinder {
         }
     }
 
-    /// Checks one candidate again right before it goes to the Trash (the scan may be minutes old).
+    /// Written to in the last 10 minutes.
+    static func isRecent(_ date: Date?) -> Bool { date.map { Date.now.timeIntervalSince($0) < 600 } ?? false }
+
+    /// Checks one candidate again right before it goes to the Trash (the scan may be minutes old). Blocks while
+    /// it walks the folder: call it off the main thread.
     static func revalidate(_ folder: ProjectFolder, scanRoots: [URL],
                            home: URL = URL(filePath: NSHomeDirectory(), directoryHint: .isDirectory),
                            toolsInstalled: Bool = GitInspector.isInstalled) -> Bool {
+        // Never anything inside an app or another package (an Electron app ships its own node_modules).
+        guard !isInsidePackage(folder.item.url) else { return false }
         // The project folder: one level up for "node_modules", two for "Carthage/Build".
         let levels = folder.rule.name.split(separator: "/").count
         let parent = (0..<levels).reduce(folder.item.url) { url, _ in url.deletingLastPathComponent() }
@@ -102,31 +119,88 @@ enum ProjectFolderFinder {
               matchedRule(for: folder.item.url, parent: parent) == folder.rule,
               let fresh = evaluate(folder.item.url, rule: folder.rule, home: home, toolsInstalled: toolsInstalled,
                                    measure: false) else { return false }
-        return fresh.git != .tracked && fresh.safety == folder.safety
+        guard fresh.git != .tracked, fresh.safety == folder.safety else { return false }
+        // Written to since the search: a build or install may be running right now.
+        if let seen = folder.item.lastChanged {
+            let modified = (try? folder.item.url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            let now = SizedItem(url: folder.item.url, bytes: 0, isDirectory: true, modified: modified,
+                                newest: SizeScanner.measureSync(folder.item.url).newest)
+            if let changed = now.lastChanged, changed > seen { return false }
+        }
+        return true
+    }
+
+    /// Bundles and document packages: an app's own files, a library, a project package. Never searched, never
+    /// moved from: removing a folder inside one breaks it. Names are compared folded, as the disk does.
+    static let packageSuffixes = [
+        ".app", ".appex", ".bundle", ".framework", ".plugin", ".xpc", ".kext", ".xcarchive", ".xcodeproj",
+        ".xcworkspace", ".playground", ".swiftpm", ".pkg", ".mpkg", ".photoslibrary", ".musiclibrary", ".imovielibrary",
+        ".fcpbundle", ".logicx", ".band", ".key", ".pages", ".numbers", ".scriv", ".utm", ".vmwarevm", ".pvm",
+        ".sparsebundle", ".rtfd",
+    ]
+
+    /// A package: the system says so (a registered package type or the bundle bit), or the name ends in one of
+    /// `packageSuffixes`.
+    static func isPackage(_ url: URL) -> Bool {
+        let name = SafetyGuard.fold(url.lastPathComponent)
+        if packageSuffixes.contains(where: { name.hasSuffix($0) && name.count > $0.count }) { return true }
+        return (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage == true
+    }
+
+    /// The folder is a package or sits inside one, at any level.
+    static func isInsidePackage(_ url: URL) -> Bool {
+        var current = URL(filePath: SafetyGuard.realPath(url), directoryHint: .isDirectory)
+        while current.path(percentEncoded: false) != "/" {
+            if isPackage(current) { return true }
+            let parent = current.deletingLastPathComponent()
+            if parent.path(percentEncoded: false) == current.path(percentEncoded: false) { break }
+            current = parent
+        }
+        return false
     }
 
     /// A repository somewhere inside (a library checked out into vendor/, a package being worked on) may hold
-    /// work that exists nowhere else, so such a folder is never moved. Looks a few levels down, at most
-    /// `limit` folders, and says yes when it can't finish: better to keep a folder than to guess.
-    static func containsNestedRepository(_ folder: URL, depth: Int = 2, limit: Int = 100_000) -> Bool {
+    /// work that exists nowhere else, so such a folder is never moved. Looks all the way down, through at most
+    /// `limit` folders, and says yes when it can't finish or can't read a folder: better to keep a folder than
+    /// to guess. The checkouts SwiftPM and Xcode manage themselves (`.build/checkouts/<package>`,
+    /// `SourcePackages/checkouts/<package>`) are git clones of published packages that the tool replaces at will,
+    /// so their `.git` doesn't count and they aren't searched.
+    static func containsNestedRepository(_ folder: URL, limit: Int = 1_000_000) -> Bool {
         let markers: Set<String> = [".git", ".hg", ".svn", ".jj"]
-        var queue: [(URL, Int)] = [(folder, 0)]
+        var queue = [folder.standardizedFileURL.path(percentEncoded: false)]
+        if queue[0].count > 1, queue[0].hasSuffix("/") { queue[0].removeLast() }
         var seen = 0
-        while let (current, level) = queue.popLast() {
+        while let current = queue.popLast() {
+            if isToolManagedCheckout(current) { continue }
             // A folder it can't read could hide a repository: keep the whole thing.
-            guard let names = try? FileManager.default.contentsOfDirectory(atPath: current.path) else { return true }
-            for name in names {
-                if markers.contains(SafetyGuard.fold(name)) { return true }
-                guard level < depth else { continue }
-                let child = current.appending(path: name, directoryHint: .isDirectory)
-                var info = stat()
-                guard lstat(child.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { continue }
+            guard let dir = opendir(current) else { return true }
+            defer { closedir(dir) }
+            while let entry = readdir(dir) {
+                let name = withUnsafeBytes(of: entry.pointee.d_name) { raw in
+                    String(decoding: raw.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
+                }
+                if name == "." || name == ".." { continue }
+                // Only a short dot name can be a marker; folding every name would slow a big node_modules down.
+                if name.hasPrefix("."), name.utf8.count <= 16, markers.contains(SafetyGuard.fold(name)) { return true }
+                let child = current + "/" + name
+                var isDirectory = entry.pointee.d_type == DT_DIR
+                if entry.pointee.d_type == DT_UNKNOWN {
+                    var info = stat()
+                    isDirectory = lstat(child, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+                }
+                guard isDirectory else { continue }
                 seen += 1
                 if seen > limit { return true }
-                queue.append((child, level + 1))
+                queue.append(child)
             }
         }
         return false
+    }
+
+    /// `<…>/.build/checkouts/<package>` or `<…>/SourcePackages/checkouts/<package>`, compared folded.
+    static func isToolManagedCheckout(_ path: String) -> Bool {
+        let parts = path.split(separator: "/").suffix(3).map { SafetyGuard.fold(String($0)) }
+        return parts.count == 3 && parts[1] == "checkouts" && [".build", "sourcepackages"].contains(parts[0])
     }
 
     // MARK: Walking
@@ -134,8 +208,9 @@ enum ProjectFolderFinder {
     private static func walk(_ folder: URL, depth: Int, maxDepth: Int, into found: inout [(URL, ProjectFolderRule)]) {
         guard depth <= maxDepth, !Task.isCancelled else { return }
         guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: []) else { return }
-        for entry in entries where isRealDirectory(entry) {
+            at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey], options: []) else { return }
+        // Apps and other packages are never searched: what is inside belongs to them.
+        for entry in entries where isRealDirectory(entry) && !isPackage(entry) {
             let name = entry.lastPathComponent
             var matched = false
             if !ProjectFolderRule.neverRegenerable.contains(name) {
@@ -180,7 +255,8 @@ enum ProjectFolderFinder {
                 guard NamePattern.matches(name, rule.name), candidate.deletingLastPathComponent().standardizedFileURL.path
                         == parent.standardizedFileURL.path else { continue }
             }
-            guard rule.markers.isEmpty || rule.markers.contains(where: { marker(marker: $0, in: parent, names: parentNames) }) else { continue }
+            let found = { (m: String) in marker(marker: m, in: parent, names: parentNames) }
+            guard rule.markers.isEmpty || (rule.allMarkers ? rule.markers.allSatisfy(found) : rule.markers.contains(where: found)) else { continue }
             guard rule.inside.isEmpty || hasSignature(rule.inside, in: candidate) else { continue }
             return rule
         }
@@ -198,7 +274,7 @@ enum ProjectFolderFinder {
         if git == .tracked { return nil }
         let values = try? url.resourceValues(forKeys: [.contentModificationDateKey])
         let modified = values?.contentModificationDate
-        let recent = modified.map { Date.now.timeIntervalSince($0) < 600 } ?? false
+        let recent = isRecent(modified)
         let size = measure ? SizeScanner.measureSync(url) : Measurement(bytes: 1)
         return ProjectFolder(item: SizedItem(url: url, bytes: size.bytes, isDirectory: true, modified: modified,
                                              freeable: size.freeable),
@@ -217,7 +293,10 @@ enum ProjectFolderFinder {
 
     private static func marker(marker: String, in parent: URL, names: Set<String>) -> Bool {
         if marker.hasSuffix("/") {
-            return isRealDirectory(parent.appending(path: String(marker.dropLast()), directoryHint: .isDirectory))
+            // A folder spelled exactly so (Unity writes "Assets" and "ProjectSettings"): the disk would also
+            // find "assets", which a website or app has for its images.
+            let folderName = String(marker.dropLast())
+            return names.contains(folderName) && isRealDirectory(parent.appending(path: folderName, directoryHint: .isDirectory))
         }
         if marker.contains("/") { return FileManager.default.fileExists(atPath: parent.appending(path: marker).path) }
         if marker.contains("*") { return names.contains { NamePattern.matches($0, marker) } }

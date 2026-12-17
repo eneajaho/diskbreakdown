@@ -2,9 +2,10 @@ import Foundation
 
 /// Asks git about folders: tracked or ignored, and a worktree's branch and uncommitted work. Hardened, because
 /// a repository's own config could otherwise make git run a program: fixed /usr/bin/git, fixed arguments, no
-/// shell, literal pathspecs for ls-files (check-ignore takes plain paths), fsmonitor, hooks, submodule recursion and external diff off, every filter driver
-/// blanked before `git status` reads file contents, no fetching from remotes (lazy fetch, every transport), no optional
-/// locks, no prompts, a timeout, NUL-separated output.
+/// shell, literal case-insensitive pathspecs for ls-files (check-ignore takes plain paths), fsmonitor, hooks, submodule
+/// recursion and external diff off, every filter driver blanked before `git status` reads file contents (or no
+/// `git status` at all), no fetching from remotes (lazy fetch, every transport), no optional locks, no prompts, a
+/// timeout, a cap on the output, NUL-separated output.
 enum GitInspector {
     enum Status: Sendable, Equatable {
         /// Ignored by the repo and no tracked file inside.
@@ -57,67 +58,77 @@ enum GitInspector {
     }
 
     static func status(of folder: URL, repoRoot: URL, toolsInstalled: Bool = isInstalled) -> Status {
-        guard toolsInstalled, FileManager.default.isExecutableFile(atPath: gitPath) else { return .unanswered }
-        let root = repoRoot.standardizedFileURL.path
-        let path = folder.standardizedFileURL.path
-        guard path.hasPrefix(root + "/") else { return .unanswered }
-        let relative = String(path.dropFirst(root.count + 1))
-
-        guard let tracked = run(["--literal-pathspecs", "ls-files", "-z", "--", relative], cwd: repoRoot,
-                                toolsInstalled: toolsInstalled) else { return .unanswered }
-        if tracked.status != 0 { return .unanswered }
-        if !tracked.output.isEmpty { return .tracked }
-
-        guard let ignored = run(["check-ignore", "-q", "--", relative + "/"], cwd: repoRoot,
-                                toolsInstalled: toolsInstalled) else { return .unanswered }
-        switch ignored.status {
-        case 0: return .ignoredAndUntracked
-        case 1: return .untrackedNotIgnored
-        default: return .unanswered
-        }
+        statuses(of: [folder], repoRoot: repoRoot, toolsInstalled: toolsInstalled)[folder] ?? .unanswered
     }
 
     /// The status of many folders of one repository with two git calls in total (a search finds hundreds of
     /// folders; two calls each took most of a minute). A folder git gives no answer for stays `.unanswered`.
+    ///
+    /// The Mac's disk ignores case and Unicode normalization, git's index doesn't: `Web/dist` may be in the index
+    /// while the folder on disk is spelled `web/dist`, or an accented name may be stored decomposed. So ls-files
+    /// gets case-insensitive literal pathspecs, a name with non-ASCII letters (which git can't compare without
+    /// case) is asked about through its nearest plain-ASCII parent, and every answer is matched back folded.
     static func statuses(of folders: [URL], repoRoot: URL, toolsInstalled: Bool = isInstalled) -> [URL: Status] {
         var result = Dictionary(folders.map { ($0, Status.unanswered) }) { first, _ in first }
         guard toolsInstalled, FileManager.default.isExecutableFile(atPath: gitPath) else { return result }
-        let root = repoRoot.standardizedFileURL.path
-        var relative: [String: URL] = [:]
+        let root = repoRoot.standardizedFileURL.path(percentEncoded: false)
+        let rootPrefix = root.hasSuffix("/") ? root : root + "/"
+        // Folded relative path -> the folders spelled that way (two on a disk that does tell case apart).
+        var relative: [String: [URL]] = [:]
+        var spelled: [String: Set<String>] = [:]
         for folder in folders {
-            let path = folder.standardizedFileURL.path
-            guard path.hasPrefix(root + "/") else { continue }
-            relative[String(path.dropFirst(root.count + 1))] = folder
+            var path = folder.standardizedFileURL.path(percentEncoded: false)
+            if path.count > 1, path.hasSuffix("/") { path.removeLast() }
+            guard path.hasPrefix(rootPrefix), path.count > rootPrefix.count else { continue }
+            let rel = String(path.dropFirst(rootPrefix.count))
+            relative[SafetyGuard.fold(rel), default: []].append(folder)
+            spelled[SafetyGuard.fold(rel), default: []].insert(rel)
         }
         guard !relative.isEmpty else { return result }
-        let paths = relative.keys.sorted()
+        let keys = relative.keys.sorted()
 
-        guard let tracked = run(["--literal-pathspecs", "ls-files", "-z", "--"] + paths, cwd: repoRoot, toolsInstalled: toolsInstalled),
+        let pathspecs = Set(spelled.values.flatMap { $0 }.map { ":(icase,literal)" + asciiPrefix($0) }).sorted()
+        guard let tracked = run(["ls-files", "-z", "--"] + pathspecs, cwd: repoRoot, toolsInstalled: toolsInstalled),
               tracked.status == 0 else { return result }
-        var trackedFolders = Set<String>()
-        for file in tracked.output.split(separator: 0).map({ String(decoding: $0, as: UTF8.self) }) {
+        var trackedKeys = Set<String>()
+        for entry in tracked.output.split(separator: 0) {
             // Walk up from each tracked file to find which searched folder holds it.
+            let file = SafetyGuard.fold(String(decoding: entry, as: UTF8.self))
             var current = Substring(file)
+            if relative[file] != nil { trackedKeys.insert(file) }
             while let slash = current.lastIndex(of: "/") {
                 current = current[..<slash]
-                if relative[String(current)] != nil { trackedFolders.insert(String(current)) }
+                if relative[String(current)] != nil { trackedKeys.insert(String(current)) }
             }
-            if relative[file] != nil { trackedFolders.insert(file) }
         }
-        for path in trackedFolders { if let url = relative[path] { result[url] = .tracked } }
+        for key in trackedKeys { for url in relative[key] ?? [] { result[url] = .tracked } }
 
-        let rest = paths.filter { !trackedFolders.contains($0) }
-        let input = Data(rest.map { $0 + "/" }.joined(separator: "\0").utf8) + Data([0])
-        guard !rest.isEmpty, let ignored = run(["check-ignore", "-z", "--stdin"], cwd: repoRoot, input: input,
-                                               toolsInstalled: toolsInstalled),
+        let rest = keys.filter { !trackedKeys.contains($0) }
+        guard !rest.isEmpty else { return result }
+        let asked = rest.flatMap { (spelled[$0] ?? []).sorted() }
+        let input = Data(asked.map { $0 + "/" }.joined(separator: "\0").utf8) + Data([0])
+        guard let ignored = run(["check-ignore", "-z", "--stdin"], cwd: repoRoot, input: input, toolsInstalled: toolsInstalled),
               ignored.status == 0 || ignored.status == 1 else { return result }
+        // Git echoes each path it calls ignored (maybe precomposed: Swift compares strings canonically).
         let ignoredPaths = Set(ignored.output.split(separator: 0).map {
             String(decoding: $0, as: UTF8.self).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         })
-        for path in rest {
-            if let url = relative[path] { result[url] = ignoredPaths.contains(path) ? .ignoredAndUntracked : .untrackedNotIgnored }
+        for key in rest {
+            // Ignored only when every spelling of it is (two spellings exist only on a disk that tells case apart).
+            let isIgnored = (spelled[key] ?? []).allSatisfy { ignoredPaths.contains($0) }
+            for url in relative[key] ?? [] { result[url] = isIgnored ? .ignoredAndUntracked : .untrackedNotIgnored }
         }
         return result
+    }
+
+    /// The leading folders of `relative` whose names are plain ASCII (all of it when it is). Git compares
+    /// pathspecs without case only for ASCII letters, and spells accented names as stored (composed or not),
+    /// so a name with other letters is looked up through its parent and matched back folded here instead.
+    /// "." (the whole repository) when even the first name isn't plain ASCII.
+    static func asciiPrefix(_ relative: String) -> String {
+        let parts = relative.split(separator: "/", omittingEmptySubsequences: false)
+        let plain = parts.prefix { $0.utf8.allSatisfy { $0 < 0x80 } }
+        return plain.isEmpty ? "." : plain.joined(separator: "/")
     }
 
     /// What would be lost by deleting a git worktree folder.
@@ -126,43 +137,102 @@ enum GitInspector {
         var branch: String?
         /// Files changed but not committed (staged, unstaged, or new and not ignored).
         var changedFiles: Int
-        /// HEAD is already in the main branch (main or master, local or on origin).
+        /// HEAD is already in the main branch (main or master; for a standalone repository only as on origin).
         var merged: Bool
         /// HEAD is on a remote branch.
         var pushed: Bool
+        /// A standalone repository (its own `.git` folder, not a linked worktree) takes every branch, tag and
+        /// stash with it: commits reachable from any of them (or HEAD) that are on no remote branch.
+        var localOnlyCommits = 0
+        /// A standalone repository has stashed changes (a linked worktree shares the main repository's stash).
+        var hasStash = false
+        /// Has submodules, whose own uncommitted work and commits aren't checked.
+        var hasSubmodules = false
 
-        /// Deleting it would lose work that exists nowhere else.
-        var losesWork: Bool { changedFiles > 0 || (!merged && !pushed) }
+        /// Deleting it would lose work that exists nowhere else (or that wasn't checked).
+        var losesWork: Bool {
+            changedFiles > 0 || (!merged && !pushed) || localOnlyCommits > 0 || hasStash || hasSubmodules
+        }
 
         var summary: String {
             var parts = [branch.map { "branch \($0)" } ?? "detached HEAD"]
             parts.append(merged ? "merged" : pushed ? "pushed, not merged" : "not merged or pushed")
             parts.append(changedFiles == 0 ? "nothing uncommitted"
                          : "\(changedFiles) uncommitted file\(changedFiles == 1 ? "" : "s")")
+            if localOnlyCommits > 0 {
+                parts.append("\(localOnlyCommits) commit\(localOnlyCommits == 1 ? "" : "s") on no remote")
+            }
+            if hasStash { parts.append("stashed changes") }
+            if hasSubmodules { parts.append("submodules not checked") }
             return parts.joined(separator: " · ")
+        }
+
+        /// Something that would be lost now and wasn't when `earlier` was read: more uncommitted files or
+        /// unpushed commits, a stash, no longer merged or pushed, another branch, or git can't answer any more.
+        /// When git couldn't answer then either, the user already saw (and accepted) that nothing is known.
+        static func gotWorse(from earlier: WorktreeState?, to now: WorktreeState?) -> Bool {
+            guard let earlier else { return false }
+            guard let now else { return true }
+            return now.changedFiles > earlier.changedFiles
+                || now.localOnlyCommits > earlier.localOnlyCommits
+                || (now.hasStash && !earlier.hasStash)
+                || (now.hasSubmodules && !earlier.hasSubmodules)
+                || (earlier.merged && !now.merged) || (earlier.pushed && !now.pushed)
+                || now.branch != earlier.branch
         }
     }
 
     /// The state of the worktree (or repository) checked out in `folder`, or nil when it isn't one or git can't say
     /// (also when developer tools aren't installed: the row then says git couldn't check it).
     static func worktreeState(_ folder: URL, toolsInstalled: Bool = isInstalled) -> WorktreeState? {
+        var info = stat()
         guard toolsInstalled, FileManager.default.isExecutableFile(atPath: gitPath),
-              FileManager.default.fileExists(atPath: folder.appending(path: ".git").path),
-              let head = run(["rev-parse", "--abbrev-ref", "HEAD"], cwd: folder), head.status == 0,
+              lstat(folder.appending(path: ".git").path(percentEncoded: false), &info) == 0,
+              let head = run(["rev-parse", "--abbrev-ref", "HEAD"], cwd: folder, toolsInstalled: toolsInstalled),
+              head.status == 0,
               // No list of filter drivers, no status: git status must never run with a driver left on.
-              let filters = filtersOff(in: folder),
+              let filters = filtersOff(in: folder, toolsInstalled: toolsInstalled),
               let status = run(["status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=all"],
-                               cwd: folder, timeout: 10, config: filters),
+                               cwd: folder, timeout: 10, config: filters, toolsInstalled: toolsInstalled),
               status.status == 0 else { return nil }
+        // A linked worktree has a `.git` file; anything else is a repository of its own, whose branches, tags
+        // and stash go with the folder.
+        let standalone = info.st_mode & S_IFMT != S_IFREG
         let name = String(decoding: head.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         // Entries look like "XY path"; a rename adds its old path as an extra entry without the "XY " prefix.
         let changed = status.output.split(separator: 0).filter { $0.count > 3 && $0[$0.startIndex + 2] == UInt8(ascii: " ") }.count
-        let merged = ["origin/main", "origin/master", "main", "master"].contains { ref in
-            run(["merge-base", "--is-ancestor", "HEAD", ref], cwd: folder)?.status == 0
+        // A standalone repository's own main says nothing (a clone on main with unpushed commits is "in main"):
+        // only what is on the remote counts there.
+        let mainBranches = standalone ? ["origin/main", "origin/master"] : ["origin/main", "origin/master", "main", "master"]
+        let merged = mainBranches.contains { ref in
+            run(["merge-base", "--is-ancestor", "HEAD", ref], cwd: folder, toolsInstalled: toolsInstalled)?.status == 0
         }
-        let remote = run(["branch", "-r", "--contains", "HEAD"], cwd: folder)
+        let remote = run(["branch", "-r", "--contains", "HEAD"], cwd: folder, toolsInstalled: toolsInstalled)
         let pushed = remote?.status == 0 && !(remote?.output.isEmpty ?? true)
-        return WorktreeState(branch: name == "HEAD" ? nil : name, changedFiles: changed, merged: merged, pushed: pushed)
+        var state = WorktreeState(branch: name == "HEAD" ? nil : name, changedFiles: changed, merged: merged, pushed: pushed)
+        state.hasSubmodules = FileManager.default.fileExists(atPath: folder.appending(path: ".gitmodules").path(percentEncoded: false))
+        if standalone {
+            // Every commit reachable from a branch, tag, the stash or HEAD that no remote branch has. No answer, no state.
+            guard let local = run(["rev-list", "--count", "--all", "HEAD", "--not", "--remotes"], cwd: folder,
+                                  toolsInstalled: toolsInstalled), local.status == 0,
+                  let count = Int(String(decoding: local.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)),
+                  let stash = run(["rev-parse", "--verify", "--quiet", "refs/stash"], cwd: folder, toolsInstalled: toolsInstalled),
+                  stash.status == 0 || stash.status == 1 else { return nil }
+            state.localOnlyCommits = count
+            state.hasStash = stash.status == 0
+        }
+        return state
+    }
+
+    /// Checks a worktree again right before it moves, against what the confirmation list showed (`shown`, nil
+    /// when git couldn't check it then). Returns why it must stay, or nil when it may go.
+    static func recheck(_ folder: URL, shown: WorktreeState?, toolsInstalled: Bool = isInstalled) -> String? {
+        let now = worktreeState(folder, toolsInstalled: toolsInstalled)
+        guard WorktreeState.gotWorse(from: shown, to: now) else { return nil }
+        guard let now else {
+            return "git couldn't check it again right before the move, so it may hold uncommitted or unpushed work"
+        }
+        return "it changed since the list was shown (now \(now.summary)); look at it again"
     }
 
     struct Result { let status: Int32; let output: Data }
@@ -172,16 +242,21 @@ enum GitInspector {
     /// the config runs nothing, so list every driver and blank it for the call. Git skips a blank filter.
     /// The overrides go through the environment, where key and value stay apart even when a driver's name
     /// contains `=` (on a `-c` command line that would split in the wrong place).
-    /// nil when git couldn't list them (timeout, error): the caller then skips `git status` altogether.
-    static func filtersOff(in folder: URL) -> [(key: String, value: String)]? {
+    /// nil when git couldn't list them (timeout, error), and when a driver's name isn't plain ASCII: a name that
+    /// isn't valid UTF-8, or that the environment might spell differently, could leave the real driver on.
+    /// The caller then skips `git status` altogether.
+    static func filtersOff(in folder: URL, toolsInstalled: Bool = isInstalled) -> [(key: String, value: String)]? {
         // Exit 1 means no filter is configured; anything else but 0 is an error.
-        guard let config = run(["config", "--name-only", "-z", "--get-regexp", "^filter\\."], cwd: folder),
+        guard let config = run(["config", "--name-only", "-z", "--get-regexp", "^filter\\."], cwd: folder,
+                               toolsInstalled: toolsInstalled),
               config.status == 0 || config.status == 1 else { return nil }
-        let names = Set(config.output.split(separator: 0).compactMap { key -> String? in
-            let text = String(decoding: key, as: UTF8.self)
-            guard text.hasPrefix("filter."), let dot = text.lastIndex(of: "."), dot > text.index(text.startIndex, offsetBy: 6) else { return nil }
-            return String(text[text.index(text.startIndex, offsetBy: 7)..<dot])
-        })
+        var names = Set<String>()
+        for key in config.output.split(separator: 0) {
+            guard key.allSatisfy({ $0 < 0x80 }), let text = String(validating: key, as: UTF8.self) else { return nil }
+            guard text.hasPrefix("filter."), let dot = text.lastIndex(of: "."),
+                  dot > text.index(text.startIndex, offsetBy: 6) else { continue }
+            names.insert(String(text[text.index(text.startIndex, offsetBy: 7)..<dot]))
+        }
         return names.sorted().flatMap { name in
             ["clean", "smudge", "process"].map { (key: "filter.\(name).\($0)", value: "") }
                 + [(key: "filter.\(name).required", value: "false")]
@@ -198,14 +273,15 @@ enum GitInspector {
         "-c", "protocol.allow=never", "-c", "core.sshCommand=false", "-c", "fetch.recurseSubmodules=false",
     ]
 
+    /// The most git may print for one question. Answers are a few lines or file lists; more than this fails closed.
+    static let maxOutput = 16 << 20
+
     /// Runs git, or answers nil without running anything when developer tools aren't installed (`toolsInstalled`).
+    /// nil too when git doesn't finish in `timeout` seconds or prints more than `maxOutput` bytes.
     static func run(_ arguments: [String], cwd: URL, timeout: TimeInterval = 5, input: Data? = nil,
-                    config: [(key: String, value: String)] = [], toolsInstalled: Bool = isInstalled) -> Result? {
+                    config: [(key: String, value: String)] = [], maxOutput: Int = maxOutput,
+                    toolsInstalled: Bool = isInstalled) -> Result? {
         guard toolsInstalled else { return nil }
-        let process = Process()
-        process.executableURL = URL(filePath: gitPath)
-        process.arguments = fixedArguments + arguments
-        process.currentDirectoryURL = cwd
         var environment = ["GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
                            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                            // Never fetch: no lazy fetch of missing objects, and no transport allowed at all.
@@ -218,41 +294,9 @@ enum GitInspector {
                 environment["GIT_CONFIG_VALUE_\(index)"] = entry.value
             }
         }
-        process.environment = environment
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        let inputPipe = input.map { _ in Pipe() }
-        process.standardInput = inputPipe ?? FileHandle.nullDevice
-        let finished = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in finished.signal() }
-        do { try process.run() } catch { return nil }
-        if let input, let writer = inputPipe?.fileHandleForWriting {
-            // Written from another thread so a big input can't block while git waits for us to read its output.
-            DispatchQueue.global(qos: .utility).async {
-                try? writer.write(contentsOf: input)
-                try? writer.close()
-            }
-        }
-        // Read on another thread, so the timeout below still fires when git hangs with its output open.
-        let box = OutputBox()
-        let reader = out.fileHandleForReading
-        DispatchQueue.global(qos: .utility).async {
-            box.data = reader.readDataToEndOfFile()
-            box.done.signal()
-        }
-        if finished.wait(timeout: .now() + timeout) == .timedOut {
-            process.terminate()
-            if finished.wait(timeout: .now() + 1) == .timedOut { kill(process.processIdentifier, SIGKILL) }
-            return nil
-        }
-        guard box.done.wait(timeout: .now() + 2) == .success else { return nil }
-        return Result(status: process.terminationStatus, output: box.data)
+        guard case .success(let output) = ProcessRunner.run(executable: gitPath, arguments: fixedArguments + arguments,
+                                                            environment: environment, cwd: cwd, input: input,
+                                                            timeout: timeout, maxOutput: maxOutput) else { return nil }
+        return Result(status: output.status, output: output.data)
     }
-}
-
-/// Hands git's output from the reading thread to the caller; `done` orders the write before the read.
-private final class OutputBox: @unchecked Sendable {
-    var data = Data()
-    let done = DispatchSemaphore(value: 0)
 }

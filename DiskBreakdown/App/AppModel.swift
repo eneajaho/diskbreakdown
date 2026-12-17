@@ -40,8 +40,11 @@ final class AppModel {
     var pieceSizes: [String: DiskPieceSize] = [:]
     /// Git state of each coding-agent worktree, so its row says whether deleting it loses work.
     var worktreeStates: [URL: GitInspector.WorktreeState] = [:]
-    /// Worktrees git couldn't answer for (timeout, error): treated as holding work.
+    /// Worktrees git couldn't answer for (timeout, error): treated as holding work. A worktree in neither
+    /// this nor `worktreeStates` hasn't been checked yet, and is treated the same way.
     var worktreeUnknown: Set<URL> = []
+    /// Worktrees are being checked with git again before the confirmation list opens.
+    var checkingWorktrees = false
     let trashService: TrashService
 
     var volume: VolumeStatus?
@@ -86,6 +89,8 @@ final class AppModel {
     let uninstaller = UninstallerModel()
 
     private var scanTask: Task<Void, Never>?
+    /// Reads the worktrees' git state after a scan; a newer scan cancels it, so old answers never land.
+    private var worktreeTask: Task<Void, Never>?
     private let historyStore: HistoryStore
     private let scanCache: ScanCache
     private let ledger: FreedLedger
@@ -255,34 +260,46 @@ final class AppModel {
         state.selected = state.selected.intersection(urls)
         if state.selected.isEmpty { state.selected = defaultSelection(items, in: target) }
         states[target.id] = state
-        if target.id == "agent-worktrees" { loadWorktreeStates(items.map(\.url)) }
+        if target.id == Self.worktreesID { loadWorktreeStates(items.map(\.url)) }
     }
 
+    static let worktreesID = "agent-worktrees"
+
     private func loadWorktreeStates(_ folders: [URL]) {
-        Task {
-            let found = await Task.detached(priority: .utility) { () -> [URL: GitInspector.WorktreeState] in
-                let all = Mutex<[URL: GitInspector.WorktreeState]>([:])
-                DispatchQueue.concurrentPerform(iterations: folders.count) { i in
-                    if let state = GitInspector.worktreeState(folders[i]) { all.withLock { $0[folders[i]] = state } }
-                }
-                return all.withLock { $0 }
-            }.value
+        worktreeTask?.cancel()
+        // What git said about an earlier scan's folders no longer counts: until it answers again, each row says
+        // it wasn't checked yet.
+        worktreeStates = [:]
+        worktreeUnknown = []
+        worktreeTask = Task {
+            let found = await Task.detached(priority: .utility) { Self.readWorktreeStates(folders) }.value
+            guard !Task.isCancelled else { return }
             worktreeStates = found
             worktreeUnknown = Set(folders).subtracting(found.keys)
             // Never leave a worktree with work in it ticked, nor one git couldn't check.
-            var s = state("agent-worktrees")
+            var s = state(Self.worktreesID)
             s.selected = s.selected.filter { found[$0].map { !$0.losesWork } ?? !folders.contains($0) }
-            states["agent-worktrees"] = s
+            states[Self.worktreesID] = s
         }
     }
 
-    /// The git line under a worktree row: what deleting it would lose. Nil for other locations.
+    /// Each folder's git state, read in parallel. Blocks: call it off the main thread.
+    nonisolated static func readWorktreeStates(_ folders: [URL]) -> [URL: GitInspector.WorktreeState] {
+        let all = Mutex<[URL: GitInspector.WorktreeState]>([:])
+        DispatchQueue.concurrentPerform(iterations: folders.count) { i in
+            if let state = GitInspector.worktreeState(folders[i]) { all.withLock { $0[folders[i]] = state } }
+        }
+        return all.withLock { $0 }
+    }
+
+    /// The git line under a worktree row: what deleting it would lose. A worktree git hasn't answered for (yet)
+    /// is a warning: it may hold work.
     func worktreeNote(_ item: SizedItem) -> (text: String, warning: Bool)? {
+        if let state = worktreeStates[item.url] { return (state.summary, state.losesWork) }
         if worktreeUnknown.contains(item.url) {
             return ("git couldn't check this worktree, so it may hold uncommitted or unpushed work", true)
         }
-        guard let state = worktreeStates[item.url] else { return nil }
-        return (state.summary, state.losesWork)
+        return ("Not checked with git yet, so it may hold uncommitted or unpushed work", true)
     }
 
     private func otherTargetPaths(than target: CleanupTarget) -> Set<String> {
@@ -357,10 +374,46 @@ final class AppModel {
 
     // MARK: Actions
 
-    /// Moves the selected items of a target to the Trash.
-    /// Moves exactly `items` (what the confirmation sheet listed) of one location.
-    func trash(_ items: [SizedItem], in target: CleanupTarget) async {
-        let outcome = trashService.moveToTrash(items, allowedRoots: target.roots(home: home), action: target.title)
+    /// Opens the confirmation list for the ticked items of one location. Worktrees are checked with git again
+    /// first (off the main thread), so the list says what removing each one would lose right now.
+    func confirmTrash(for target: CleanupTarget) {
+        guard target.id == Self.worktreesID else {
+            pendingTrash = trashRequest(for: target)
+            return
+        }
+        let s = state(target.id)
+        let folders = s.items.filter { s.selected.contains($0.url) }.map(\.url)
+        checkingWorktrees = true
+        Task {
+            let fresh = await Task.detached(priority: .userInitiated) { Self.readWorktreeStates(folders) }.value
+            for folder in folders {
+                worktreeStates[folder] = fresh[folder]
+                if fresh[folder] == nil { worktreeUnknown.insert(folder) } else { worktreeUnknown.remove(folder) }
+            }
+            checkingWorktrees = false
+            pendingTrash = trashRequest(for: target)
+        }
+    }
+
+    /// Moves exactly `items` (what the confirmation sheet listed) of one location. For worktrees, `shown` is
+    /// what the sheet said about each (nil: git couldn't check it); each one is checked with git again right
+    /// before it moves and stays when it now holds more work than the sheet said.
+    /// The checks and moves run off the main thread, so the window stays responsive.
+    func trash(_ items: [SizedItem], in target: CleanupTarget, shown: [URL: GitInspector.WorktreeState?]? = nil) async {
+        let service = trashService, roots = target.roots(home: home), action = target.title
+        let outcome = await Task.detached(priority: .userInitiated) { () -> TrashOutcome in
+            var kept: [(item: SizedItem, reason: String)] = []
+            if let shown {
+                kept = items.compactMap { item in
+                    GitInspector.recheck(item.url, shown: shown[item.url] ?? nil).map { (item, $0) }
+                }
+            }
+            let keptURLs = Set(kept.map(\.item.url))
+            service.log?.record(kept.map { .skipped($0.item.url, reason: $0.reason) })
+            var outcome = service.moveToTrash(items.filter { !keptURLs.contains($0.url) }, allowedRoots: roots, action: action)
+            outcome.refused += kept.map { "\($0.item.name) stays: \($0.reason)." }
+            return outcome
+        }.value
         report(outcome)
         await scan(target)
         refreshVolume()
@@ -392,16 +445,21 @@ final class AppModel {
 
     /// Moves every entry of `plan` to the Trash (each through the safety guard), then measures those locations again.
     func quickClean(_ plan: [QuickCleanEntry]) async {
-        var total = TrashOutcome()
-        for entry in plan {
-            let outcome = trashService.moveToTrash(entry.items, allowedRoots: entry.target.roots(home: home),
-                                                   action: "Quick Clean · \(entry.target.title)")
-            total.moved += outcome.moved
-            total.bytes += outcome.bytes
-            total.refused += outcome.refused
-            total.failed += outcome.failed
-            total.trashed += outcome.trashed
-        }
+        let service = trashService
+        let work = plan.map { (items: $0.items, roots: $0.target.roots(home: home), action: "Quick Clean · \($0.target.title)") }
+        // Checked and moved off the main thread, so the window stays responsive.
+        let total = await Task.detached(priority: .userInitiated) { () -> TrashOutcome in
+            var total = TrashOutcome()
+            for entry in work {
+                let outcome = service.moveToTrash(entry.items, allowedRoots: entry.roots, action: entry.action)
+                total.moved += outcome.moved
+                total.bytes += outcome.bytes
+                total.refused += outcome.refused
+                total.failed += outcome.failed
+                total.trashed += outcome.trashed
+            }
+            return total
+        }.value
         report(total)
         await withTaskGroup(of: Void.self) { group in
             for entry in plan { group.addTask { await self.scan(entry.target) } }
@@ -420,20 +478,26 @@ final class AppModel {
         refreshVolume()
     }
 
-    /// Each folder is checked again (name, marker, signature, git) right before it moves.
-    func trashProjectJunk(_ chosen: [ProjectFolder]) {
-        let nested = chosen.filter { ProjectFolderFinder.containsNestedRepository($0.item.url) }
-        let still = chosen.filter { !nested.contains($0) && ProjectFolderFinder.revalidate($0, scanRoots: projectRoots, home: home) }
-        let changed = chosen.filter { !still.contains($0) && !nested.contains($0) }
-        trashService.log?.record(nested.map { .skipped($0.item.url, reason: "a git, Mercurial, Subversion or Jujutsu repository is inside; it may hold work that exists nowhere else") }
-            + changed.map { .skipped($0.item.url, reason: "changed since the search (project file, signature or git state); search again") })
-        var outcome = trashService.moveToTrash(still.map(\.item), allowedRoots: projectRoots, action: "Project build folders")
-        for folder in nested {
-            outcome.refused.append("\(folder.item.name) has a repository inside, which may hold work that exists nowhere else; remove it in Finder if you're sure.")
-        }
-        for gone in changed {
-            outcome.refused.append("\(gone.item.name) changed since the search; search again.")
-        }
+    /// Each folder is checked again (name, marker, signature, git, inside an app, written to since the search, a
+    /// repository inside) right before it moves. The checks walk whole folders and ask git, so they run off the
+    /// main thread and the window stays responsive.
+    func trashProjectJunk(_ chosen: [ProjectFolder]) async {
+        let service = trashService, roots = projectRoots, home = home
+        let outcome = await Task.detached(priority: .userInitiated) { () -> TrashOutcome in
+            let nested = chosen.filter { ProjectFolderFinder.containsNestedRepository($0.item.url) }
+            let still = chosen.filter { !nested.contains($0) && ProjectFolderFinder.revalidate($0, scanRoots: roots, home: home) }
+            let changed = chosen.filter { !still.contains($0) && !nested.contains($0) }
+            service.log?.record(nested.map { .skipped($0.item.url, reason: "a git, Mercurial, Subversion or Jujutsu repository is inside; it may hold work that exists nowhere else") }
+                + changed.map { .skipped($0.item.url, reason: "changed since the search (project file, signature, git state, or written to); search again") })
+            var outcome = service.moveToTrash(still.map(\.item), allowedRoots: roots, action: "Project build folders")
+            for folder in nested {
+                outcome.refused.append("\(folder.item.name) has a repository inside, which may hold work that exists nowhere else; remove it in Finder if you're sure.")
+            }
+            for gone in changed {
+                outcome.refused.append("\(gone.item.name) changed since the search; search again.")
+            }
+            return outcome
+        }.value
         report(outcome)
         projectJunk.removeAll { !FileManager.default.fileExists(atPath: $0.item.url.path) }
         projectSelected.subtract(chosen.map(\.id))
@@ -472,7 +536,8 @@ final class AppModel {
     func putBack() async {
         let items = lastTrashed
         lastTrashed = []
-        let restored = TrashService.putBack(items, log: trashService.log)
+        let log = trashService.log
+        let restored = await Task.detached(priority: .userInitiated) { TrashService.putBack(items, log: log) }.value
         logRevision += 1
         let bytes = restored.reduce(0) { $0 + $1.bytes }
         freedTotal = ledger.subtract(bytes)

@@ -58,18 +58,22 @@ extension TrashRequest.Line {
 // MARK: Requests per page
 
 extension AppModel {
-    /// The ticked items of one location.
+    /// The ticked items of one location. For worktrees, what git says about each (use `confirmTrash(for:)`, which
+    /// asks git again first); what the list shows is what each one is checked against right before it moves.
     func trashRequest(for target: CleanupTarget) -> TrashRequest {
         let s = state(target.id)
         let items = s.items.filter { s.selected.contains($0.url) }
+        let isWorktrees = target.id == Self.worktreesID
+        let shown: [URL: GitInspector.WorktreeState?]? = isWorktrees
+            ? Dictionary(uniqueKeysWithValues: items.map { ($0.url, worktreeStates[$0.url]) }) : nil
         let lines = items.map { item -> TrashRequest.Line in
-            let note = worktreeNote(item)
+            let note = isWorktrees ? worktreeNote(item) : nil
             return TrashRequest.Line(item, note: note?.warning == false ? note?.text : nil,
                                      warning: note?.warning == true ? note?.text : nil)
         }
         return TrashRequest(action: target.title, consequence: target.consequence,
                             sections: [.init(id: target.id, title: nil, lines: lines)]) { [weak self] in
-            await self?.trash(items, in: target)
+            await self?.trash(items, in: target, shown: shown)
         }
     }
 
@@ -109,7 +113,7 @@ extension AppModel {
         return TrashRequest(action: "Project build folders",
                             consequence: "Each folder is checked again (project file, signature, git) right before it moves.",
                             sections: sections) { [weak self] in
-            self?.trashProjectJunk(chosen)
+            await self?.trashProjectJunk(chosen)
         }
     }
 }
@@ -131,7 +135,7 @@ extension DuplicatesModel {
         return TrashRequest(action: "Duplicates",
                             consequence: "One copy of each file stays where it is. APFS clones share their space with the copy you keep, so they free almost nothing.",
                             sections: sections) { [weak self] in
-            self?.trash(groups, selections: selections, using: app)
+            await self?.trash(groups, selections: selections, using: app)
         }
     }
 }

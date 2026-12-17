@@ -6,6 +6,9 @@ struct DiskBreakdownApp: App {
     private let alert: LowSpaceAlert
 
     init() {
+        // A program DiskBreakdown runs (git, xcrun) may exit before reading all its input; writing to it then
+        // must fail quietly instead of ending the app with SIGPIPE.
+        signal(SIGPIPE, SIG_IGN)
         let model = AppModel()
         _model = State(initialValue: model)
         alert = LowSpaceAlert {

@@ -48,7 +48,7 @@ struct TargetDetailView: View {
                 }
             }
         } message: {
-            Text(target.consequence)
+            Text(target.consequence + " What it removes is deleted for good, with any apps and data on those devices: it doesn't go to the Trash and can't be put back.")
         }
     }
 
@@ -94,12 +94,12 @@ struct TargetDetailView: View {
         switch target.action {
         case .trashChildren:
             Button {
-                model.pendingTrash = model.trashRequest(for: target)
+                model.confirmTrash(for: target)
             } label: {
                 Label("Move to Trash…", systemImage: "trash")
             }
             .buttonStyle(.borderedProminent)
-            .disabled(state.selected.isEmpty || working || state.isScanning)
+            .disabled(state.selected.isEmpty || working || state.isScanning || model.checkingWorktrees)
         case .command(let command):
             Button {
                 confirming = true
@@ -114,7 +114,7 @@ struct TargetDetailView: View {
                 Button("Open Trash in Finder") { model.openTrash() }
             }
         }
-        if working { ProgressView().controlSize(.small) }
+        if working || model.checkingWorktrees { ProgressView().controlSize(.small) }
     }
 
     private func confirmTitle(_ state: TargetState) -> String {

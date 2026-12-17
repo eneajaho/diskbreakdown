@@ -97,8 +97,12 @@ final class DuplicatesModel {
 
     /// Moves the ticked copies to the Trash through `TrashService` (home folder as the only allowed root).
     /// Moves exactly the copies the confirmation sheet listed (`groups` and `selections` as they were then).
-    func trash(_ confirmed: [DuplicateGroup], selections chosen: [String: Set<String>], using app: AppModel) {
-        let outcome = DuplicateRemoval.trash(confirmed, selections: chosen, home: app.home, service: app.trashService)
+    func trash(_ confirmed: [DuplicateGroup], selections chosen: [String: Set<String>], using app: AppModel) async {
+        // Checked and moved off the main thread, so the window stays responsive.
+        let home = app.home, service = app.trashService
+        let outcome = await Task.detached(priority: .userInitiated) {
+            DuplicateRemoval.trash(confirmed, selections: chosen, home: home, service: service)
+        }.value
         app.report(outcome)
         let moved = Set(outcome.moved.map { $0.path(percentEncoded: false) })
         groups = groups.compactMap { group in

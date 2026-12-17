@@ -127,26 +127,33 @@ enum CommandRunner {
         return freed > 0 ? "Done. Removed \(ByteFormat.string(freed))." : "Done. There was nothing to remove."
     }
 
-    static func run(_ command: SafeCommand) async -> Result {
-        await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            process.executableURL = URL(filePath: command.executable)
-            process.arguments = command.arguments
-            // A fixed environment: nothing inherited (such as DEVELOPER_DIR) can point xcrun at other tools.
-            var environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"]
-            if let home = ProcessInfo.processInfo.environment["HOME"] { environment["HOME"] = home }
-            process.environment = environment
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            process.standardError = pipe
-            do {
-                try process.run()
-            } catch {
-                return Result(status: -1, output: error.localizedDescription)
-            }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return Result(status: process.terminationStatus, output: String(decoding: data, as: UTF8.self))
+    /// Needs Xcode or the Command Line Tools: without them `xcrun` only opens Apple's installer, so it never runs then.
+    static func run(_ command: SafeCommand, toolsInstalled: Bool = GitInspector.isInstalled) async -> Result {
+        guard toolsInstalled else {
+            return Result(status: -1, output: "This needs Xcode or the Command Line Tools, which aren't installed on this Mac.")
+        }
+        return await Task.detached(priority: .userInitiated) {
+            runFixed(executable: command.executable, arguments: command.arguments)
         }.value
+    }
+
+    /// Runs a fixed program with a fixed environment, no input, a timeout (terminate, then kill) and at most
+    /// `maxOutput` bytes of output kept. Blocks: call it off the main thread.
+    static func runFixed(executable: String, arguments: [String], timeout: TimeInterval = 60,
+                         maxOutput: Int = 64 * 1024) -> Result {
+        // A fixed environment: nothing inherited (such as DEVELOPER_DIR) can point xcrun at other tools.
+        var environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"]
+        if let home = ProcessInfo.processInfo.environment["HOME"] { environment["HOME"] = home }
+        switch ProcessRunner.run(executable: executable, arguments: arguments, environment: environment,
+                                 timeout: timeout, maxOutput: maxOutput, includeErrors: true, failOnOverflow: false) {
+        case .success(let output):
+            return Result(status: output.status, output: String(decoding: output.data, as: UTF8.self))
+        case .failure(.couldNotStart(let reason)):
+            return Result(status: -1, output: reason)
+        case .failure(.timedOut):
+            return Result(status: -1, output: "It didn't finish within \(Int(timeout)) seconds and was stopped.")
+        case .failure(.tooMuchOutput):
+            return Result(status: -1, output: "It printed more than expected and was stopped.")
+        }
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 
 /// When a folder inside a project counts as regenerable.
 ///
-/// A folder is listed only when its name matches, one of `markers` sits in the SAME parent folder,
+/// A folder is listed only when its name matches, one of `markers` (all of them with `allMarkers`) sits in the SAME parent folder,
 /// one of `inside` exists inside it (when the rule has any), and git does not track anything in it.
 /// Rules are tried in order; the first that matches wins, so specific rules come before generic ones.
 struct ProjectFolderRule: Sendable, Equatable {
@@ -21,6 +21,8 @@ struct ProjectFolderRule: Sendable, Equatable {
     /// could not answer (not installed, failed, too slow) the level is always "Review first".
     let safetyWithoutGit: Safety
     var note: String?
+    /// Every marker must exist, not just one (a Unity project has both "Assets/" and "ProjectSettings/").
+    var allMarkers = false
 
     var firstComponent: String { String(name.split(separator: "/").first ?? Substring(name)) }
 }
@@ -28,9 +30,10 @@ struct ProjectFolderRule: Sendable, Equatable {
 extension ProjectFolderRule {
     // Shorthand for the table below.
     private static func r(_ name: String, _ eco: String, _ markers: [String], _ inside: [String] = [], _ regenerate: String,
-                          _ safety: Safety = .safe, _ noGit: Safety = .safe, note: String? = nil) -> ProjectFolderRule {
+                          _ safety: Safety = .safe, _ noGit: Safety = .safe, note: String? = nil,
+                          allMarkers: Bool = false) -> ProjectFolderRule {
         ProjectFolderRule(name: name, ecosystem: eco, markers: markers, inside: inside, regenerate: regenerate,
-                          safety: safety, safetyWithoutGit: noGit, note: note)
+                          safety: safety, safetyWithoutGit: noGit, note: note, allMarkers: allMarkers)
     }
 
     static let rules: [ProjectFolderRule] = [
@@ -122,9 +125,10 @@ extension ProjectFolderRule {
         r("dist-newstyle", "Haskell", ["cabal.project", "*.cabal"], ["cache"], "cabal build"),
         // Game engines
         r("Library", "Unity", ["Assets/", "ProjectSettings/"], ["ArtifactDB", "SourceAssetDB", "PackageCache"], "open in Unity (full reimport)",
-          .review, .review, note: "Quit Unity first; reimporting a big project takes long"),
-        r("Temp", "Unity", ["Assets/", "ProjectSettings/"], [], "Unity", .review, .review, note: "Only while Unity is closed"),
-        r("Obj", "Unity", ["Assets/", "ProjectSettings/"], [], "Unity", .review, .review),
+          .review, .review, note: "Quit Unity first; reimporting a big project takes long", allMarkers: true),
+        r("Temp", "Unity", ["Assets/", "ProjectSettings/"], [], "Unity", .review, .review, note: "Only while Unity is closed",
+          allMarkers: true),
+        r("Obj", "Unity", ["Assets/", "ProjectSettings/"], [], "Unity", .review, .review, allMarkers: true),
         r(".godot", "Godot", ["project.godot"], [], "open in Godot"),
         r("Intermediate", "Unreal", ["*.uproject"], [], "rebuild in Unreal", .review, .review),
         r("DerivedDataCache", "Unreal", ["*.uproject"], [], "Unreal", .review, .review),
