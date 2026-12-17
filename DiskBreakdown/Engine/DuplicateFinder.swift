@@ -17,6 +17,9 @@ struct DuplicateFile: Sendable, Hashable, Identifiable {
     let privateBytes: Int64
     /// False when `SafetyGuard` would refuse it (it sits in a protected folder): such a copy can only be kept.
     let removable: Bool
+    /// Inside a git (or Mercurial, Subversion, Jujutsu) working copy: a project may need this very file, so it is
+    /// listed but never ticked by default.
+    var inRepository = false
 
     var url: URL { URL(filePath: path) }
     var name: String { (path as NSString).lastPathComponent }
@@ -52,10 +55,11 @@ struct DuplicateGroup: Sendable, Hashable, Identifiable {
         }!
     }
 
-    /// The copies ticked for the Trash by default: every removable copy except the one `rule` keeps.
+    /// The copies ticked for the Trash by default: every removable copy except the one `rule` keeps, and except
+    /// copies inside a code repository (the project may need them where they are).
     func defaultSelection(_ rule: KeepRule) -> Set<String> {
         let keep = keeper(rule).path
-        return Set(files.filter { $0.removable && $0.path != keep }.map(\.path))
+        return Set(files.filter { $0.removable && !$0.inRepository && $0.path != keep }.map(\.path))
     }
 
     /// `selection` limited to removable copies of this group, or nil when it would remove every copy.
@@ -104,10 +108,9 @@ enum DuplicateFinder {
     /// too: they hold tools' data, where removing one file can break the tool.
     static let skippedFolderNames: Set<String> = ["node_modules", "DerivedData", "CoreSimulator", "Pods", "Carthage",
                                                   "venv", "site-packages", "__pycache__", "bower_components"]
-    /// Packages that are never entered: removing one file from inside one can break it.
-    static let skippedFolderSuffixes = [".photoslibrary", ".photolibrary", ".musiclibrary", ".tvlibrary", ".imovielibrary",
-                                        ".fcpbundle", ".logicx", ".band", ".app", ".framework", ".bundle", ".plugin",
-                                        ".appex", ".xcarchive", ".vmwarevm", ".pvm", ".utm", ".sparsebundle", ".lrdata"]
+    /// Packages that are never entered: removing one file from inside one can break it. Any other folder macOS
+    /// knows as a package (Keynote, Scrivener…) is skipped too (`BulkWalker.Options.skipPackages`). Case is ignored.
+    static let skippedFolderSuffixes = SafetyGuard.packageSuffixes
 
     static let edgeBytes = 64 * 1024
     static let chunkBytes = 1024 * 1024
@@ -138,6 +141,7 @@ enum DuplicateFinder {
         for (file, hash) in sameQuick where file.bytes <= Int64(2 * edgeBytes) { digests[file.path] = hash }
         for (file, hash) in zip(needFull, full) { if let hash { digests[file.path] = hash } }
 
+        var repositories = RepositoryLookup(home: home)
         let groups = Dictionary(grouping: sameQuick.map(\.0).filter { digests[$0.path] != nil },
                                 by: { "\($0.bytes)-\(digests[$0.path]!)" })
             .values.filter { $0.count > 1 }
@@ -145,7 +149,8 @@ enum DuplicateFinder {
                 let files = members.map { c in
                     DuplicateFile(path: c.path, bytes: c.bytes, modified: c.modified, device: c.device, inode: c.inode,
                                   privateBytes: privateSize(of: c.path) ?? c.allocated,
-                                  removable: (try? safety.check(URL(filePath: c.path), allowedRoots: [home])) != nil)
+                                  removable: (try? safety.check(URL(filePath: c.path), allowedRoots: [home])) != nil,
+                                  inRepository: repositories.contains(c.path))
                 }.sorted { DuplicateGroup.shorter($0.path, $1.path) }
                 return DuplicateGroup(id: digests[members[0].path]!, bytes: members[0].bytes, files: files)
             }
@@ -189,16 +194,20 @@ enum DuplicateFinder {
         var options = BulkWalker.Options()
         options.skipDirectoryNames = skippedFolderNames
         options.skipDirectorySuffixes = skippedFolderSuffixes
+        options.skipPackages = true
         options.skipHiddenDirectories = true
         // Allocated size can be a little below the logical size (compressed files), so collect generously.
         options.largeFileThreshold = max(1, minimumBytes / 2)
         let homePath = home.path(percentEncoded: false)
         let entries = (try? FileManager.default.contentsOfDirectory(atPath: homePath)) ?? []
         var paths: [String] = []
-        for name in entries.sorted() where !skippedHomeFolders.contains(name) && !name.hasPrefix(".") {
+        // Names are compared ignoring case, as the Mac's disk does ("LIBRARY" is ~/Library).
+        let skippedHome = Set(skippedHomeFolders.map(SafetyGuard.fold))
+        let skippedNames = Set(skippedFolderNames.map(SafetyGuard.fold))
+        for name in entries.sorted() where !skippedHome.contains(SafetyGuard.fold(name)) && !name.hasPrefix(".") {
             if isCancelled() { return [] }
             let path = (homePath as NSString).appendingPathComponent(name)
-            if !skippedFolderNames.contains(name), !skippedFolderSuffixes.contains(where: { name.hasSuffix($0) }) {
+            if !skippedNames.contains(SafetyGuard.fold(name)), !SafetyGuard.isPackageName(name) {
                 paths += BulkWalker.walk(path, options: options, isCancelled: isCancelled).largeFiles.map(\.path)
             }
         }
@@ -216,6 +225,37 @@ enum DuplicateFinder {
                                     device: info.st_dev, inode: UInt64(info.st_ino)))
         }
         return result
+    }
+
+    /// Says whether a path is inside a code repository: some folder between it and the home folder holds `.git`,
+    /// `.hg`, `.svn` or `.jj`. The home folder itself doesn't count (a dotfiles repository there ignores the rest).
+    struct RepositoryLookup {
+        let home: String
+        private var known: [String: Bool] = [:]
+
+        /// `home` spelled as the walk spells the paths it finds.
+        init(home: URL) {
+            var path = home.path(percentEncoded: false)
+            if path.count > 1, path.hasSuffix("/") { path.removeLast() }
+            self.home = path
+        }
+
+        mutating func contains(_ path: String) -> Bool {
+            var folder = (path as NSString).deletingLastPathComponent
+            var visited: [String] = []
+            var found = false
+            while folder.count > home.count, folder.hasPrefix(home + "/") {
+                if let answer = known[folder] { found = answer; break }
+                visited.append(folder)
+                if [".git", ".hg", ".svn", ".jj"].contains(where: { name in
+                    var info = stat()
+                    return lstat((folder as NSString).appendingPathComponent(name), &info) == 0
+                }) { found = true; break }
+                folder = (folder as NSString).deletingLastPathComponent
+            }
+            for seen in visited { known[seen] = found }
+            return found
+        }
     }
 
     // MARK: Hashing

@@ -1,4 +1,6 @@
 import Foundation
+import Synchronization
+import UniformTypeIdentifiers
 
 /// Decides whether an item may be moved to the Trash. Every removal goes through `check`.
 ///
@@ -11,12 +13,17 @@ import Foundation
 ///    Names are compared with Unicode case folding, as the Mac's disk does (so "ſ" counts as "s").
 /// 4. The whole disk allows nothing. An allowed root reached through a link counts only when it leads to an
 ///    ordinary folder inside the home folder or on another disk, never onto or into personal or system folders.
+/// 5. Nothing inside a package (an app, a library, a virtual machine, a document bundle) that lies inside the allowed
+///    root: removing one file from it can break the whole package. The package itself may go as one item.
+/// 6. Paths are compared by Unicode scalars after canonical decomposition, never by Swift `Character`s: Swift joins
+///    "/" and a combining mark that follows it into one Character, which would hide a name such as ".ssh/\u{301}id".
 struct SafetyGuard: Sendable {
     enum Refusal: Error, Equatable, CustomStringConvertible {
         case outsideAllowedFolders(String)
         case protectedLocation(String)
         case isAllowedRootItself(String)
         case doesNotExist(String)
+        case insidePackage(String)
 
         var description: String {
             switch self {
@@ -24,6 +31,7 @@ struct SafetyGuard: Sendable {
             case .protectedLocation(let p): "\(p) is a protected folder."
             case .isAllowedRootItself(let p): "\(p) is a whole cleanup location; DiskBreakdown only removes items inside it."
             case .doesNotExist(let p): "\(p) no longer exists."
+            case .insidePackage(let p): "\(p) is inside an app, library or document package; removing part of it could break the whole package."
             }
         }
     }
@@ -39,7 +47,9 @@ struct SafetyGuard: Sendable {
         let top = ["", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public",
                    "Applications", "Library/Mobile Documents", "Library/CloudStorage", ".ssh", ".gnupg",
                    "Library/Application Support", "Library/Application Support/MobileSync",
-                   "Library/Application Support/MobileSync/Backup", "Library/Containers", "Library/Group Containers"]
+                   "Library/Application Support/MobileSync/Backup", "Library/Containers", "Library/Group Containers",
+                   // The JetBrains caches folder and ~/Library/Caches hold IDE Local History (see `check`).
+                   "Library/Caches", "Library/Caches/JetBrains"]
         var set = Set(top.map { Self.realPath(home.appending(path: $0)) })
         for system in ["/", "/System", "/Library", "/Applications", "/Users", "/private", "/usr", "/bin", "/sbin",
                        "/etc", "/var", "/Volumes", "/opt"] {
@@ -58,6 +68,9 @@ struct SafetyGuard: Sendable {
             "Library/Application Support/1Password", "Library/Application Support/Bitwarden",
             "Music/Music", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config/gcloud",
             ".cargo/bin", "go/bin", ".local/bin", ".bun/bin", ".deno/bin",
+            // Virtual disks holding every container and volume, cloud-drive storage, and Docker's credentials.
+            "Library/Containers/com.docker.docker/Data", "Library/Application Support/FileProvider",
+            ".docker", ".orbstack", ".colima", ".lima",
         ]
         return relative.map { Self.realPath(home.appending(path: $0)) }
             + ["/System", "/usr", "/bin", "/sbin", "/private/var/vm", "/private/var/db", "/Library"].map { Self.realPath(URL(filePath: $0)) }
@@ -80,23 +93,34 @@ struct SafetyGuard: Sendable {
 
         // The Mac's disk ignores case, so "COM.APPLE.TCC", ".GIT" or "1Paſſword" must not slip past the lists.
         let lower = Self.fold(real)
-        let paths = Set(protectedPaths.map(Self.fold))
+        let paths = protectedPaths.map(Self.fold)
         let subtrees = protectedSubtrees.map(Self.fold)
-        if paths.contains(lower) { throw .protectedLocation(display) }
-        if subtrees.contains(where: { lower == $0 || lower.hasPrefix($0 + "/") }) { throw .protectedLocation(display) }
-        let components = lower.split(separator: "/")
+        if paths.contains(where: { Self.same(lower, $0) }) { throw .protectedLocation(display) }
+        if subtrees.contains(where: { Self.same(lower, $0) || Self.isInside(lower, $0) }) { throw .protectedLocation(display) }
+        let components = Self.components(lower)
         if components.contains(where: { [".git", ".hg", ".svn", ".jj"].contains($0) || $0.hasSuffix(".photoslibrary") }) {
             throw .protectedLocation(display)
         }
+        // JetBrains IDEs keep Local History (their own record of every edit) inside their cache folder: it never
+        // goes, and neither does an IDE's folder that holds it.
+        let jetbrains = Self.fold(Self.realPath(home.appending(path: "Library/Caches/JetBrains")))
+        if Self.isInside(lower, jetbrains) {
+            let inside = Self.components(lower).dropFirst(Self.components(jetbrains).count)
+            if inside.count <= 1 || inside.contains("localhistory") { throw .protectedLocation(display) }
+        }
         // Inside Apple's app containers only Mail's opened-attachment copies may go.
         let containers = Self.fold(Self.realPath(home.appending(path: "Library/Containers"))) + "/com.apple."
-        let mailDownloads = Self.fold(Self.realPath(home.appending(path: "Library/Containers/com.apple.mail/Data/Library/Mail Downloads"))) + "/"
-        if lower.hasPrefix(containers), !lower.hasPrefix(mailDownloads) { throw .protectedLocation(display) }
+        let mailDownloads = Self.fold(Self.realPath(home.appending(path: "Library/Containers/com.apple.mail/Data/Library/Mail Downloads")))
+        if Self.scalars(lower).starts(with: Self.scalars(containers)), !Self.isInside(lower, mailDownloads) {
+            throw .protectedLocation(display)
+        }
         // Device backups go whole, never file by file.
-        let backups = Self.fold(Self.realPath(home.appending(path: "Library/Application Support/MobileSync/Backup"))) + "/"
-        if lower.hasPrefix(backups), lower.dropFirst(backups.count).contains("/") { throw .protectedLocation(display) }
+        let backups = Self.fold(Self.realPath(home.appending(path: "Library/Application Support/MobileSync/Backup")))
+        if Self.isInside(lower, backups), Self.components(lower).count > Self.components(backups).count + 1 {
+            throw .protectedLocation(display)
+        }
         // A folder that holds a protected one is as protected as what it holds.
-        if paths.contains(where: { $0.hasPrefix(lower + "/") }) || subtrees.contains(where: { $0.hasPrefix(lower + "/") }) {
+        if paths.contains(where: { Self.isInside($0, lower) }) || subtrees.contains(where: { Self.isInside($0, lower) }) {
             throw .protectedLocation(display)
         }
 
@@ -107,9 +131,15 @@ struct SafetyGuard: Sendable {
             if Self.isLinked(root), !linkedRootIsOrdinary(resolved) { return nil }
             return Self.fold(resolved)
         }
-        if roots.contains(lower) { throw .isAllowedRootItself(display) }
-        guard roots.contains(where: { lower.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }) else {
+        if roots.contains(where: { Self.same(lower, $0) }) { throw .isAllowedRootItself(display) }
+        guard let root = roots.first(where: { Self.isInside(lower, $0) }) else {
             throw .outsideAllowedFolders(display)
+        }
+        // Never a part of a package inside the allowed root (a file inside Talk.key, Windows.utm, Tool.app).
+        var ancestor = (real as NSString).deletingLastPathComponent
+        while ancestor.count > 1, Self.isInside(Self.fold(ancestor), root) {
+            if Self.isPackage(ancestor) { throw .insidePackage(display) }
+            ancestor = (ancestor as NSString).deletingLastPathComponent
         }
         return real
     }
@@ -129,13 +159,13 @@ struct SafetyGuard: Sendable {
     private func linkedRootIsOrdinary(_ resolved: String) -> Bool {
         let target = Self.fold(resolved)
         let home = Self.fold(Self.realPath(home))
-        if target.hasPrefix(home + "/") {
-            return !personalFolders.contains { target == $0 || target.hasPrefix($0 + "/") || $0.hasPrefix(target + "/") }
+        if Self.isInside(target, home) {
+            return !personalFolders.contains { Self.same(target, $0) || Self.isInside(target, $0) || Self.isInside($0, target) }
         }
         // Another disk: only a folder inside it, never the disk itself, and never a home folder or system
         // folder on it (a backup disk holds other copies of Documents).
-        let parts = target.split(separator: "/")
-        let systemTop: Set<Substring> = ["users", "system", "library", "applications", "private", "backups.backupdb"]
+        let parts = Self.components(target)
+        let systemTop: Set<String> = ["users", "system", "library", "applications", "private", "backups.backupdb"]
         return parts.count >= 3 && parts[0] == "volumes" && !systemTop.contains(parts[2])
             && !parts.contains { $0.hasSuffix(".backup") || $0.hasSuffix(".sparsebundle") }
     }
@@ -146,6 +176,65 @@ struct SafetyGuard: Sendable {
     /// A fixed locale, so a Turkish or Lithuanian Mac folds "I" and "i" the same way the disk does.
     static func fold(_ path: String) -> String { path.folding(options: .caseInsensitive, locale: posix) }
     static let posix = Locale(identifier: "en_US_POSIX")
+
+    // MARK: Comparing paths
+
+    /// The path's Unicode scalars after canonical decomposition, so "é" and "e\u{301}" compare equal (as on APFS)
+    /// while a combining mark right after "/" stays a separate scalar instead of hiding the "/".
+    static func scalars(_ path: String) -> [Unicode.Scalar] { Array(path.decomposedStringWithCanonicalMapping.unicodeScalars) }
+
+    /// True when `path` is strictly inside `folder` (both already folded).
+    static func isInside(_ path: String, _ folder: String) -> Bool {
+        let base = scalars(folder)
+        let prefix = base.last == "/" ? base : base + ["/"]
+        let all = scalars(path)
+        return all.count > prefix.count && all.starts(with: prefix)
+    }
+
+    /// True when both spell the same path, scalar by scalar after decomposition.
+    static func same(_ a: String, _ b: String) -> Bool {
+        var x = scalars(a), y = scalars(b)
+        if x.count > 1, x.last == "/" { x.removeLast() }
+        if y.count > 1, y.last == "/" { y.removeLast() }
+        return x == y
+    }
+
+    /// The names along a path, split at every "/" scalar (never at Swift `Character`s).
+    static func components(_ path: String) -> [String] {
+        path.decomposedStringWithCanonicalMapping.unicodeScalars.split(separator: "/").map { String(String.UnicodeScalarView($0)) }
+    }
+
+    // MARK: Packages
+
+    /// Folder endings that are packages even on a Mac without the app that registers them (Keynote, Scrivener, UTM…).
+    static let packageSuffixes = [".photoslibrary", ".photolibrary", ".musiclibrary", ".tvlibrary", ".imovielibrary",
+                                  ".fcpbundle", ".logicx", ".band", ".app", ".framework", ".bundle", ".plugin", ".appex",
+                                  ".xcarchive", ".xcodeproj", ".xcworkspace", ".playground", ".vmwarevm", ".pvm", ".utm",
+                                  ".vbvm", ".sparsebundle", ".lrdata", ".key", ".pages", ".numbers", ".scriv", ".rtfd",
+                                  ".kext", ".dsym", ".docarchive"]
+
+    private static let packageExtensions = Mutex<[String: Bool]>([:])
+
+    /// True when a folder with this name is a package, judged by its name only (fast enough for a walk): one of
+    /// `packageSuffixes`, or an extension macOS knows as a package type. Case is ignored.
+    static func isPackageName(_ name: String) -> Bool {
+        let folded = fold(name)
+        if packageSuffixes.contains(where: { folded.hasSuffix($0) }) { return true }
+        guard let dot = folded.lastIndex(of: "."), dot != folded.startIndex else { return false }
+        let ext = String(folded[folded.index(after: dot)...])
+        guard !ext.isEmpty, ext.count <= 40, !ext.contains(" ") else { return false }
+        if let known = packageExtensions.withLock({ $0[ext] }) { return known }
+        let known = UTType(filenameExtension: ext, conformingTo: .package).map { !$0.isDynamic } ?? false
+        packageExtensions.withLock { $0[ext] = known }
+        return known
+    }
+
+    /// True when the folder at `path` is a package: by name, or because macOS says so (its bundle bit).
+    static func isPackage(_ path: String) -> Bool {
+        if isPackageName((path as NSString).lastPathComponent) { return true }
+        let values = try? URL(filePath: path, directoryHint: .isDirectory).resourceValues(forKeys: [.isPackageKey])
+        return values?.isPackage == true
+    }
 
     /// The path as written (standardized, no links resolved), spelled the way `realPath` spells /private.
     static func literalPath(_ url: URL) -> String {

@@ -10,10 +10,13 @@ import Synchronization
 /// does not depend on what else the walk saw. That keeps remembered totals exact (see `DirSizeCache`).
 final class BulkWalker: @unchecked Sendable {
     struct Options: Sendable {
-        /// Folders with these names are not entered (their size is not counted).
+        /// Folders with these names are not entered (their size is not counted). Case is ignored, as on the Mac's disk.
         var skipDirectoryNames: Set<String> = []
-        /// Folders whose names end with one of these (for example ".photoslibrary") are not entered either.
+        /// Folders whose names end with one of these (for example ".photoslibrary") are not entered either; case ignored.
         var skipDirectorySuffixes: [String] = []
+        /// When true, packages (apps, libraries, virtual machines, document bundles; see `SafetyGuard.isPackageName`)
+        /// are not entered: a file inside one is part of it, never a file of its own.
+        var skipPackages = false
         /// When true, folders whose names start with "." are not entered.
         var skipHiddenDirectories = false
         /// Files of at least this many bytes are collected in `Result.largeFiles`.
@@ -88,6 +91,9 @@ final class BulkWalker: @unchecked Sendable {
     }
 
     private let options: Options
+    /// `options.skipDirectoryNames` and `skipDirectorySuffixes`, case-folded once.
+    private let foldedNames: Set<String>
+    private let foldedSuffixes: [String]
     private var cache: DirSizeCache?
     private let isCancelled: @Sendable () -> Bool
     private let condition = NSCondition()
@@ -100,8 +106,10 @@ final class BulkWalker: @unchecked Sendable {
 
     private init(options: Options, isCancelled: @escaping @Sendable () -> Bool) {
         self.options = options
+        self.foldedNames = Set(options.skipDirectoryNames.map(SafetyGuard.fold))
+        self.foldedSuffixes = options.skipDirectorySuffixes.map(SafetyGuard.fold)
         let plain = options.skipDirectoryNames.isEmpty && options.skipDirectorySuffixes.isEmpty
-            && !options.skipHiddenDirectories && options.largeFileThreshold == nil
+            && !options.skipHiddenDirectories && !options.skipPackages && options.largeFileThreshold == nil
         self.cache = plain ? options.cache : nil
         self.isCancelled = isCancelled
     }
@@ -322,9 +330,13 @@ final class BulkWalker: @unchecked Sendable {
 
                 if type == Self.typeDirectory {
                     let folderName = String(cString: name)
-                    if options.skipDirectoryNames.contains(folderName) { continue }
-                    if options.skipDirectorySuffixes.contains(where: { folderName.hasSuffix($0) }) { continue }
                     if options.skipHiddenDirectories, folderName.hasPrefix(".") { continue }
+                    if !foldedNames.isEmpty || !foldedSuffixes.isEmpty {
+                        let folded = SafetyGuard.fold(folderName)
+                        if foldedNames.contains(folded) { continue }
+                        if foldedSuffixes.contains(where: { folded.hasSuffix($0) }) { continue }
+                    }
+                    if options.skipPackages, SafetyGuard.isPackageName(folderName) { continue }
                     found.folders.append(prefix + folderName)
                     continue
                 }

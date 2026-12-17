@@ -36,9 +36,9 @@ DiskBreakdown needs macOS 15 or later.
 - **Project build folders** across your code folders and coding-agent worktrees: about 70 rules (`node_modules`, `.venv`, `Pods`, `bin/obj`, `target`, `build`, `dist`, `.gradle`, `.dart_tool`, `.terraform`, Unity `Library`…). A summary shows the totals by kind and by last change.
 - **Coding-agent worktrees** show their branch, uncommitted files, and whether they're merged or pushed. Worktrees that would lose work are flagged and never preselected.
 - **Large files**, with charts by age and kind, and a **folder browser** with size bars.
-- **Duplicates:** files with identical contents. One copy of each group always stays.
-- **App uninstaller:** removes an app and what it left in `~/Library`, matched only by its exact bundle identifier or exact name.
-- **Quick Clean** (⇧⌘K, the toolbar or the menu bar): reviews every "safe to remove" location in one sheet. **Put back** returns the last clean-up from the Trash.
+- **Duplicates:** files with identical contents. One copy of each group always stays. Files inside packages (apps, libraries, Keynote or Scrivener documents, virtual machines) are never compared, and a copy inside a code repository is listed but never ticked.
+- **App uninstaller:** removes an app and what it left in `~/Library`, matched only by its exact bundle identifier or exact name. If another app has the same identifier, or the app stays installed because DiskBreakdown can't move it, nothing is ticked: an app that stays keeps its data.
+- **Quick Clean** (⇧⌘K, the toolbar or the menu bar): reviews every "safe to remove" location in one sheet. **Put back** returns the last clean-up from the Trash, only while the very items it moved are still there.
 - **You see every item before it moves.** Each "Move to Trash" opens a list of everything it would move, with its full path, size and what removing it frees. Anything that needs a second look is flagged at the top.
 - **Removal log:** everything DiskBreakdown moved, skipped, couldn't move or put back, with the reason, in `~/Library/Logs/DiskBreakdown/removals.log`. Open it with Window → Removal Log (⌥⌘L). Paths in your home folder are written as `~`. File, project and app names stay, so read it through before you paste it anywhere public. Only you can read the file.
 - **Menu bar item:** free space at a glance, plus an alert when less than 10% is free (at most once a day).
@@ -51,14 +51,17 @@ It's fast. Folders are measured with `getattrlistbulk` on a few threads, and a c
 - **Every removal goes through `SafetyGuard`:**
   - The item must sit strictly inside an allowed location, never be the location itself.
   - Paths are compared after resolving symbolic links.
-  - Protected trees are refused as a whole: home, Desktop, Documents, Downloads, Library, iCloud Drive and other cloud folders, Keychains, Mail, Messages, Photos libraries, credentials (`.ssh`, `.aws`, `.kube`…), installed tools, anything inside `.git`, and iPhone backup contents.
+  - Protected trees are refused as a whole: home, Desktop, Documents, Downloads, Library, iCloud Drive and other cloud folders (and their File Provider storage), Keychains, Mail, Messages, Photos libraries, credentials (`.ssh`, `.aws`, `.kube`, `.docker`…), Docker's and other container tools' virtual disks, installed tools, JetBrains Local History, anything inside `.git`, and iPhone backup contents.
   - A folder that contains a protected one is refused too.
+  - Nothing inside a package (an app, a library, a virtual machine, a Keynote document) moves on its own; Large files and Duplicates don't look inside them.
   - Names are compared the way the Mac's disk compares them (Unicode case folding), so another spelling of a protected name is still refused.
   - A cleanup location that is a link counts only when it leads to an ordinary folder in your home folder or on another disk, never onto, into or above your personal folders or system folders.
   - Anything reached through a link is never preselected, and the confirmation list shows where it really is.
   - The confirmation list moves exactly what it shows, even if a scan finishes while it is open.
+- **No location offers a folder another one owns.** "Other app caches" never lists `~/Library/Caches/pypoetry` as a whole (Poetry's virtualenvs live there), only Poetry's cache, under Python package caches.
+- **Your choices stick.** Once you change the ticks of a location (even "Select none"), a new scan keeps them.
 - **Each location has a safety level:**
-  - *Safe* (caches, build data): preselected.
+  - *Safe* (caches, build data): preselected, except caches of apps that are open, which are also skipped right before the move.
   - *Review first* (your files, archives, backups): start unselected.
   - *Clean up elsewhere* (the Trash, Docker): only measured.
 - **Project build folders count only when** their project file sits next to them. Anything git tracks is never listed, and generic names (`build`, `dist`, `bin`) are "safe" only when git ignores them. Everything is checked again right before it moves, and a folder with a repository inside is never moved.

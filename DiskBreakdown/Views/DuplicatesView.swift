@@ -209,6 +209,9 @@ private struct DuplicateRow: View {
         } else if file.isClone {
             parts.append("APFS clone: it shares its space with another copy, so removing it frees almost nothing")
         }
+        if file.removable, file.inRepository {
+            parts.append("inside a code repository, so it isn't ticked: the project may need it where it is")
+        }
         return parts.joined(separator: " · ")
     }
 }

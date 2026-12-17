@@ -5,15 +5,20 @@ enum LargeFileFinder {
     /// Folders not worth descending into when looking for the user's own large files.
     static let skippedFolderNames: Set<String> = [".Trash", "node_modules", ".git", "DerivedData", "CoreSimulator"]
 
-    /// Files of at least `minimumBytes` under `root`, largest first, at most `limit`.
-    static func largeFiles(under root: URL, minimumBytes: Int64, limit: Int = 200) async -> [SizedItem] {
+    /// Files of at least `minimumBytes` under `root`, largest first, at most `limit`. Packages (virtual machines,
+    /// libraries, apps, document bundles) are not entered, and a file the safety guard would refuse (Docker's virtual
+    /// disk, cloud-drive storage, anything in a protected folder) is not listed: it could only be refused later.
+    static func largeFiles(under root: URL, minimumBytes: Int64, limit: Int = 200, safety: SafetyGuard? = nil) async -> [SizedItem] {
         var options = BulkWalker.Options()
         options.skipDirectoryNames = skippedFolderNames
+        options.skipPackages = true
         options.largeFileThreshold = minimumBytes
         options.maxWorkers = 6
         let result = await BulkWalker.walkAsync(root.path(percentEncoded: false), options: options)
+        let safety = safety ?? SafetyGuard(home: root)
         return result.largeFiles
             .sorted { $0.bytes > $1.bytes }
+            .lazy.filter { (try? safety.check(URL(filePath: $0.path), allowedRoots: [root])) != nil }
             .prefix(limit)
             .map { SizedItem(url: URL(filePath: $0.path), bytes: $0.bytes, isDirectory: false, modified: $0.modified) }
     }

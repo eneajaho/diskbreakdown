@@ -235,7 +235,7 @@ struct ProjectFolderList: View {
         List(model.projectJunk) { folder in
             HStack(spacing: 10) {
                 Toggle(isOn: Binding(get: { model.projectSelected.contains(folder.id) },
-                                     set: { on in if on { model.projectSelected.insert(folder.id) } else { model.projectSelected.remove(folder.id) } })) {
+                                     set: { on in model.setProject(folder.id, selected: on) })) {
                     EmptyView()
                 }
                 .toggleStyle(.checkbox).labelsHidden()

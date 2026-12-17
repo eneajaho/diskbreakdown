@@ -19,6 +19,36 @@ struct TrashedItem: Sendable, Equatable {
     let original: URL
     let inTrash: URL
     let bytes: Int64
+    /// What landed in the Trash (disk, inode, kind, size), read right after the move. Put back returns the item
+    /// only while the same one is still there: after the Trash is emptied, another item can land at the same path.
+    let identity: FileIdentity?
+
+    /// `identity` defaults to whatever is at `inTrash` now, so create the record right after the move.
+    init(original: URL, inTrash: URL, bytes: Int64, identity: FileIdentity?? = nil) {
+        self.original = original
+        self.inTrash = inTrash
+        self.bytes = bytes
+        self.identity = identity ?? FileIdentity(of: inTrash)
+    }
+}
+
+/// Which file or folder is at a path: the same disk and inode, the same kind, and for a file the same size.
+struct FileIdentity: Sendable, Equatable {
+    let device: Int32
+    let inode: UInt64
+    let kind: UInt16
+    /// Only compared for regular files (a folder's own size changes with what is inside).
+    let size: Int64
+
+    /// Nil when nothing is at `url` (links are not followed).
+    init?(of url: URL) {
+        var info = stat()
+        guard lstat(url.path(percentEncoded: false), &info) == 0 else { return nil }
+        device = info.st_dev
+        inode = UInt64(info.st_ino)
+        kind = UInt16(info.st_mode & S_IFMT)
+        size = kind == UInt16(S_IFREG) ? Int64(info.st_size) : 0
+    }
 }
 
 struct TrashOutcome: Sendable, Equatable {
@@ -42,8 +72,10 @@ struct TrashService: Sendable {
     }
 
     /// Checks every item first; trashes only those the guard accepts. `action` names what the user
-    /// asked for ("npm cache", "Quick Clean · Yarn cache", "Duplicates") in the removal log.
-    func moveToTrash(_ items: [SizedItem], allowedRoots: [URL], action: String = "Move to Trash") -> TrashOutcome {
+    /// asked for ("npm cache", "Quick Clean · Yarn cache", "Duplicates") in the removal log. `refuse` is a last
+    /// check of the caller's own (an app that is open, a folder another location owns): a reason skips the item.
+    func moveToTrash(_ items: [SizedItem], allowedRoots: [URL], action: String = "Move to Trash",
+                     refuse: (URL) -> String? = { _ in nil }) -> TrashOutcome {
         var outcome = TrashOutcome()
         var events: [RemovalLog.Event] = [.start(action: action, items: items.count, frees: items.reduce(0) { $0 + $1.frees })]
         for item in items {
@@ -55,6 +87,11 @@ struct TrashService: Sendable {
             } catch {
                 outcome.refused.append(error.description)
                 events.append(.skipped(item.url, reason: error.description))
+                continue
+            }
+            if let reason = refuse(item.url) {
+                outcome.refused.append(reason)
+                events.append(.skipped(item.url, reason: reason))
                 continue
             }
             do {
@@ -89,6 +126,11 @@ extension TrashService {
         for item in items {
             guard exists(item.inTrash) else {
                 events.append(.notPutBack(item.original, reason: "no longer in the Trash"))
+                continue
+            }
+            // The Trash may have been emptied and something else moved there under the same name since.
+            guard let identity = item.identity, FileIdentity(of: item.inTrash) == identity else {
+                events.append(.notPutBack(item.original, reason: "what is in the Trash under that name is no longer the item DiskBreakdown moved"))
                 continue
             }
             guard !exists(item.original) else {
