@@ -3,6 +3,7 @@
 #
 #   bash scripts/release.sh          # archive -> Developer ID export -> notarize + staple the app -> DMG -> notarize + staple the DMG -> check
 #   SKIP_NOTARIZE=1 bash scripts/release.sh   # everything except Apple's check (the DMG will warn on other Macs)
+#   ALLOW_DIRTY=1 bash scripts/release.sh     # build even with uncommitted changes (never for a published release)
 #
 # One-time setup (only the account holder can do these):
 #   0. Copy Config/Local.xcconfig.example to Config/Local.xcconfig and set your team ID and bundle ID prefix.
@@ -15,6 +16,15 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$HERE"
 PROFILE="${NOTARY_PROFILE:-diskbreakdown-notary}"
+
+# A release is built from one commit and nothing else, so the DMG matches the tagged source.
+if [[ -n "$(git status --porcelain --untracked-files=normal)" && "${ALLOW_DIRTY:-0}" != "1" ]]; then
+  echo "error: the working tree has uncommitted or untracked changes; commit or stash them (or ALLOW_DIRTY=1 for a test build)" >&2
+  git status --short >&2
+  exit 2
+fi
+COMMIT="$(git rev-parse HEAD)"
+echo "== building from commit $COMMIT$([[ -n "$(git status --porcelain)" ]] && echo " (with uncommitted changes)")"
 
 TEAM_ID="$(sed -nE 's/^DEVELOPMENT_TEAM *= *([A-Z0-9]{10}).*/\1/p' Config/Local.xcconfig 2>/dev/null | head -1)"
 VERSION="$(sed -nE 's/^    MARKETING_VERSION: *"?([0-9.]+)"?.*/\1/p' project.yml | head -1)"
@@ -76,7 +86,12 @@ fi
 echo "== DMG"
 STAGE="$OUT/dmg"
 mkdir -p "$STAGE"
-cp -R "$APP" "$STAGE/"
+# ditto keeps the signature's extended attributes and the stapled ticket exactly; cp -R may not.
+ditto "$APP" "$STAGE/DiskBreakdown.app"
+codesign --verify --deep --strict "$STAGE/DiskBreakdown.app"
+if [[ "${SKIP_NOTARIZE:-0}" != "1" ]]; then
+  xcrun stapler validate "$STAGE/DiskBreakdown.app"
+fi
 ln -s /Applications "$STAGE/Applications"
 DMG="$OUT/DiskBreakdown-$VERSION.dmg"
 hdiutil create -volname "DiskBreakdown $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" -quiet
@@ -90,4 +105,10 @@ if [[ "${SKIP_NOTARIZE:-0}" != "1" ]]; then
   spctl --assess --type open --context context:primary-signature -v "$DMG"
 fi
 
-echo "done: $HERE/$DMG"
+# The website links to releases/latest/download/DiskBreakdown.dmg, so every release also carries that name.
+cp "$DMG" "$OUT/DiskBreakdown.dmg"
+
+echo "done: $HERE/$DMG (and $HERE/$OUT/DiskBreakdown.dmg) from commit $COMMIT"
+echo "publish with (a full commit hash; GitHub rejects a short one):"
+echo "  gh release create v$VERSION --target $COMMIT --title \"DiskBreakdown $VERSION\" \\"
+echo "    \"$OUT/DiskBreakdown-$VERSION.dmg\" \"$OUT/DiskBreakdown.dmg\""
