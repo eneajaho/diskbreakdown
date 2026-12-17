@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Runs one fixed program without a shell: a timeout (terminate, then kill), a cap on what it may print, stdin
 /// from /dev/null unless input is given, and a write end that can't raise SIGPIPE when the program exits early.
@@ -41,16 +42,25 @@ enum ProcessRunner {
             _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
         }
         let finished = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in finished.signal() }
+        let life = ProcessLife()
+        process.terminationHandler = { _ in
+            life.markExited()
+            finished.signal()
+        }
         do { try process.run() } catch { return .failure(.couldNotStart(error.localizedDescription)) }
         let pid = process.processIdentifier
+        // Tells the reading and writing threads to give up: when the program is stopped, or when something it
+        // started still holds the pipes open after it exits. They wake every 100 ms to look, close their own end
+        // of the pipe and end, so no thread stays blocked behind a program that never lets go.
+        let stop = CancelFlag()
+        defer { stop.cancel() }
 
         // The callers wait on these threads, often from user-initiated work: same priority, no inversion.
         if let input, let writer = inputPipe?.fileHandleForWriting {
             // Written from another thread so a big input can't block while the program waits for us to read.
             DispatchQueue.global(qos: .userInitiated).async {
-                try? writer.write(contentsOf: input)
-                try? writer.close()
+                defer { try? writer.close() }
+                writeAll(input, to: writer.fileDescriptor, stop: stop)
             }
         }
         // Read on another thread, in chunks and only up to the cap, so the timeout below still fires when the
@@ -58,14 +68,16 @@ enum ProcessRunner {
         let box = OutputBox()
         let reader = out.fileHandleForReading
         DispatchQueue.global(qos: .userInitiated).async {
+            defer { try? reader.close() }
             var data = Data()
             var overflow = false
-            while let chunk = try? reader.read(upToCount: 64 * 1024), !chunk.isEmpty {
-                if overflow { continue } // keep draining so the program isn't stuck on a full pipe
+            readAll(from: reader.fileDescriptor, stop: stop) { chunk in
+                if overflow { return } // keep draining so the program isn't stuck on a full pipe
                 if data.count + chunk.count > maxOutput {
                     data.append(chunk.prefix(maxOutput - data.count))
                     overflow = true
-                    if failOnOverflow { kill(pid, SIGTERM) }
+                    // Only while it still runs: once it exited, its process ID may already be another program's.
+                    if failOnOverflow { life.signal(pid, SIGTERM) }
                 } else {
                     data.append(chunk)
                 }
@@ -74,8 +86,8 @@ enum ProcessRunner {
         }
 
         if finished.wait(timeout: .now() + timeout) == .timedOut {
-            process.terminate()
-            if finished.wait(timeout: .now() + 1) == .timedOut { kill(pid, SIGKILL) }
+            life.signal(pid, SIGTERM)
+            if finished.wait(timeout: .now() + 1) == .timedOut { life.signal(pid, SIGKILL) }
             return .failure(.timedOut)
         }
         // A program it started may still hold the output open; don't wait for it for long.
@@ -83,6 +95,64 @@ enum ProcessRunner {
         let (data, overflow) = box.result
         if overflow && failOnOverflow { return .failure(.tooMuchOutput) }
         return .success(Output(status: process.terminationStatus, data: data, truncated: overflow))
+    }
+
+    /// Waits up to 100 ms for `fd` to be ready, so a blocked thread still looks at `stop` regularly.
+    /// False when it should give up (stopped, or the pipe failed).
+    private static func ready(_ fd: Int32, for events: Int32, stop: CancelFlag) -> Bool? {
+        guard !stop.isSet else { return false }
+        var request = pollfd(fd: fd, events: Int16(events), revents: 0)
+        let found = poll(&request, 1, 100)
+        if found < 0 { return errno == EINTR ? nil : false }
+        return found == 0 ? nil : true
+    }
+
+    /// Reads `fd` until the end, an error or `stop`, handing each chunk to `take`.
+    private static func readAll(from fd: Int32, stop: CancelFlag, take: (Data) -> Void) {
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            guard let ready = ready(fd, for: POLLIN, stop: stop) else { continue }
+            guard ready else { return }
+            let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR || errno == EAGAIN { continue }
+                return
+            }
+            if count == 0 { return }
+            take(Data(buffer[0..<count]))
+        }
+    }
+
+    /// Writes all of `data` to `fd` unless the program stops reading (`stop`, or the pipe closes: with
+    /// F_SETNOSIGPIPE that is an error, not a signal).
+    private static func writeAll(_ data: Data, to fd: Int32, stop: CancelFlag) {
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset < raw.count {
+                guard let ready = ready(fd, for: POLLOUT, stop: stop) else { continue }
+                guard ready else { return }
+                let written = write(fd, base + offset, raw.count - offset)
+                if written < 0 {
+                    if errno == EINTR || errno == EAGAIN { continue }
+                    return
+                }
+                offset += written
+            }
+        }
+    }
+}
+
+/// Whether the program has exited, and signals sent only while it hasn't. After it exits (and is reaped) its
+/// process ID may be given to another program, so a late `kill` could stop something unrelated.
+private final class ProcessLife: Sendable {
+    private let exited = Mutex(false)
+
+    func markExited() { exited.withLock { $0 = true } }
+
+    func signal(_ pid: pid_t, _ signal: Int32) {
+        exited.withLock { gone in if !gone { _ = kill(pid, signal) } }
     }
 }
 
