@@ -23,6 +23,8 @@ final class UninstallerModel {
     private(set) var leftoversLoading = false
     /// Leftovers ticked for the Trash (by path).
     var ticked: Set<String> = []
+    /// Other apps on this Mac with the chosen app's bundle identifier: they use the same leftovers.
+    private(set) var sharingData: [InstalledApp] = []
     /// Whether the app bundle itself moves too.
     var includeApp = true
     /// Bundle ids and paths of running apps, refreshed on demand.
@@ -80,6 +82,7 @@ final class UninstallerModel {
         chosen = app
         leftovers = []
         ticked = []
+        sharingData = []
         hint = nil
         includeApp = app.map { canMoveApp($0, home: home) } ?? false
         refreshRunning()
@@ -94,7 +97,15 @@ final class UninstallerModel {
             // A link dropped from elsewhere that points into /Applications doesn't count as installed.
             let installed = !SafetyGuard.isLinked(app.url) && AppCatalog.roots(home: home).map(SafetyGuard.realPath)
                 .contains { SafetyGuard.realPath(app.url).hasPrefix($0 + "/") }
-            ticked = installed ? Set(found.filter { $0.preselect && !SafetyGuard.isLinked($0.url.deletingLastPathComponent()) }.map(\.id)) : []
+            let sharing = AppLeftovers.appsSharingData(with: app, among: apps + otherCopies(of: app))
+            sharingData = sharing
+            let canMove = canMoveApp(app, home: home)
+            ticked = AppLeftovers.preselected(found, installed: installed, appCanMove: canMove, sharingWith: sharing)
+            if !sharing.isEmpty {
+                hint = "\(sharing.map(\.name).joined(separator: ", ")) has the same identifier as \(app.name), so it uses the same settings and data. Nothing is ticked; remove only what you're sure belongs to \(app.name)."
+            } else if installed, !canMove {
+                hint = "\(app.name) stays installed (DiskBreakdown can't move it), so its data stay too: an app that stays would recreate or miss them. Drag it to the Trash in Finder first."
+            }
             leftoversLoading = false
         }
     }
@@ -113,6 +124,14 @@ final class UninstallerModel {
     }
 
     // MARK: Checks
+
+    /// Other copies of the app macOS knows about (anywhere, not only the Applications folders), never in the Trash.
+    private func otherCopies(of app: InstalledApp) -> [InstalledApp] {
+        guard let id = app.bundleID, AppLeftovers.isPlausibleBundleID(id) else { return [] }
+        return NSWorkspace.shared.urlsForApplications(withBundleIdentifier: id)
+            .filter { !$0.path(percentEncoded: false).contains("/.Trash/") }
+            .compactMap(AppCatalog.app(at:))
+    }
 
     func refreshRunning() {
         let apps = NSWorkspace.shared.runningApplications
@@ -153,7 +172,8 @@ final class UninstallerModel {
             hint = refusal.description
             return
         }
-        let outcome = AppUninstaller.uninstall(app, includeApp: moveApp && canMoveApp(app, home: model.home),
+        // Exactly what the sheet showed: if the app can no longer be moved, AppUninstaller keeps its data too.
+        let outcome = AppUninstaller.uninstall(app, includeApp: moveApp,
                                                leftovers: chosenLeftovers, home: model.home,
                                                appRoots: AppCatalog.roots(home: model.home), service: model.trashService)
         model.report(outcome.trash)

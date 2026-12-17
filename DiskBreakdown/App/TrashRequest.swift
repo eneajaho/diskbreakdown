@@ -72,7 +72,7 @@ extension AppModel {
                                      warning: note?.warning == true ? note?.text : nil)
         }
         return TrashRequest(action: target.title, consequence: target.consequence,
-                            sections: [.init(id: target.id, title: nil, lines: lines)]) { [weak self] in
+                            sections: [.init(id: target.id, title: nil, lines: flaggingRefusals(lines, of: target))]) { [weak self] in
             await self?.trash(items, in: target, shown: shown)
         }
     }
@@ -81,13 +81,25 @@ extension AppModel {
     func trashRequest(quickClean plan: [QuickCleanEntry], then finish: @escaping @MainActor () -> Void) -> TrashRequest {
         let sections = plan.map { entry in
             TrashRequest.Section(id: entry.id, title: entry.target.title, detail: entry.target.consequence,
-                                 lines: entry.items.map { TrashRequest.Line($0) })
+                                 lines: flaggingRefusals(entry.items.map { TrashRequest.Line($0) }, of: entry.target))
         }
         return TrashRequest(action: "Quick Clean",
                             consequence: "Caches and build data that rebuild themselves. Each item is checked again right before it moves.",
                             sections: sections) { [weak self] in
             await self?.quickClean(plan)
             finish()
+        }
+    }
+
+    /// Says on each line that the last check would skip (an open app writes there, another location owns it).
+    /// The move checks again; this is so the sheet doesn't promise what won't happen.
+    private func flaggingRefusals(_ lines: [TrashRequest.Line], of target: CleanupTarget) -> [TrashRequest.Line] {
+        let refusal = moveRefusal(for: target)
+        return lines.map { line in
+            guard line.warning == nil, let reason = refusal(line.url) else { return line }
+            var flagged = line
+            flagged.warning = reason + " Unless that changes, it is skipped."
+            return flagged
         }
     }
 
@@ -129,7 +141,8 @@ extension DuplicatesModel {
                                         detail: "Keeps " + kept.joined(separator: ", "),
                                         lines: group.files.filter { chosen.contains($0.path) }.map {
                                             TrashRequest.Line(url: $0.url, isDirectory: false, bytes: $0.bytes, frees: $0.privateBytes,
-                                                              warning: TrashRequest.Line.linkWarning($0.url))
+                                                              warning: TrashRequest.Line.linkWarning($0.url)
+                                                                ?? ($0.inRepository ? "Inside a code repository: the project may need this copy where it is." : nil))
                                         })
         }
         return TrashRequest(action: "Duplicates",
@@ -153,14 +166,17 @@ extension UninstallerModel {
             ]))
         }
         let leftovers = tickedLeftovers
+        let shared = sharingData.map(\.name)
         if !leftovers.isEmpty {
             sections.append(.init(id: "leftovers", title: "What it left in your Library", lines: leftovers.map {
                 TrashRequest.Line(url: $0.url, isDirectory: true, bytes: $0.bytes, frees: $0.bytes, note: $0.kind.title,
-                                  warning: TrashRequest.Line.linkWarning($0.url))
+                                  warning: TrashRequest.Line.linkWarning($0.url)
+                                    ?? (shared.isEmpty ? nil : "Also used by " + shared.joined(separator: ", ") + ", which has the same identifier."))
             }))
         }
-        return TrashRequest(action: "Uninstall \(app.name)",
-                            consequence: "\(app.name)'s settings and data go too, so if you install it again it starts fresh.",
+        return TrashRequest(action: moveApp ? "Uninstall \(app.name)" : "Remove \(app.name)'s data",
+                            consequence: moveApp ? "\(app.name)'s settings and data go too, so if you install it again it starts fresh."
+                                : "\(app.name) stays installed; the data below go, so it starts fresh the next time it opens.",
                             sections: sections) { [weak self] in
             self?.uninstall(app, includeApp: moveApp, leftovers: leftovers, using: model)
         }

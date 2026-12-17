@@ -140,10 +140,12 @@ enum ProjectFolderFinder {
     ]
 
     /// A package: the system says so (a registered package type or the bundle bit), or the name ends in one of
-    /// `packageSuffixes`.
+    /// `packageSuffixes`, or `SafetyGuard` would call it one (so nothing is listed that the last check refuses as
+    /// part of a package).
     static func isPackage(_ url: URL) -> Bool {
         let name = SafetyGuard.fold(url.lastPathComponent)
         if packageSuffixes.contains(where: { name.hasSuffix($0) && name.count > $0.count }) { return true }
+        if SafetyGuard.isPackageName(url.lastPathComponent) { return true }
         return (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage == true
     }
 

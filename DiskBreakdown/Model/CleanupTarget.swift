@@ -74,8 +74,15 @@ struct CleanupTarget: Identifiable, Sendable, Equatable {
     /// Inside another app's private container: measuring triggers a macOS permission prompt,
     /// so it is only measured when the user asks.
     var measureOnRequest = false
-    /// Hide direct children that are another target's location (so "App caches" does not count Yarn twice).
+    /// Treat direct children as other apps' caches: Apple's and those of open apps (named after their bundle
+    /// identifier) are not ticked. Children that are or hold another target's location are left out for every
+    /// target (see `childrenLeftOut`), so "App caches" doesn't count Yarn twice.
     var excludesOtherTargets = false
+    /// Bundle identifiers of the apps that write here (each also covers identifiers inside its namespace). While one
+    /// is open, nothing here is ticked, and an item it writes to is skipped right before the move.
+    var owners: [String] = []
+    /// Names of children that are never listed or moved, whatever their safety level (JetBrains' LocalHistory).
+    var keptChildren: [String] = []
 
     /// Whether the measured size is space the user can get back here. A fixed command picks what it removes
     /// itself, so the folder's size would promise too much; a place DiskBreakdown only measures frees nothing here.
@@ -123,24 +130,37 @@ struct CleanupTarget: Identifiable, Sendable, Equatable {
 extension CleanupTarget {
     private static func t(_ id: String, _ title: String, _ group: TargetGroup, _ symbol: String, _ paths: [String],
                           _ safety: Safety, _ explanation: String, _ consequence: String, command: String? = nil,
-                          action: CleanupAction? = nil, onRequest: Bool = false, excludes: Bool = false) -> CleanupTarget {
+                          action: CleanupAction? = nil, onRequest: Bool = false, excludes: Bool = false,
+                          owners: [String] = [], keeps: [String] = []) -> CleanupTarget {
         CleanupTarget(id: id, title: title, group: group, symbol: symbol, relativePaths: paths, safety: safety,
                       action: action ?? (safety == .manual ? .none : .trashChildren), explanation: explanation,
-                      consequence: consequence, command: command, measureOnRequest: onRequest, excludesOtherTargets: excludes)
+                      consequence: consequence, command: command, measureOnRequest: onRequest, excludesOtherTargets: excludes,
+                      owners: owners, keptChildren: keeps)
     }
+
+    private static let xcode = ["com.apple.dt.Xcode"]
+    /// JetBrains IDEs (not Toolbox, which stays open in the menu bar and writes elsewhere).
+    private static let jetBrainsIDEs = ["com.jetbrains.intellij", "com.jetbrains.WebStorm", "com.jetbrains.pycharm",
+                                        "com.jetbrains.goland", "com.jetbrains.rider", "com.jetbrains.CLion",
+                                        "com.jetbrains.datagrip", "com.jetbrains.rubymine", "com.jetbrains.PhpStorm",
+                                        "com.jetbrains.rustrover", "com.jetbrains.fleet", "com.jetbrains.dataspell",
+                                        "com.jetbrains.AppCode", "com.jetbrains.gateway", "com.jetbrains.aqua",
+                                        "com.jetbrains.writerside"]
 
     /// Everything DiskBreakdown knows about.
     static let catalog: [CleanupTarget] = [
         // Xcode and simulators
         t("xcode-derived-data", "Xcode build data (DerivedData)", .developer, "hammer", ["Library/Developer/Xcode/DerivedData"], .safe,
           "Intermediate build products and indexes for every project you have opened in Xcode.",
-          "Xcode rebuilds what it needs on the next build; the first build and indexing take longer."),
+          "Xcode rebuilds what it needs on the next build; the first build and indexing take longer.", owners: xcode),
         t("xcode-previews", "SwiftUI preview data", .developer, "rectangle.on.rectangle", ["Library/Developer/Xcode/UserData/Previews"], .safe,
-          "Simulator devices and build products Xcode made for SwiftUI previews.", "Recreated the next time a preview runs."),
+          "Simulator devices and build products Xcode made for SwiftUI previews.", "Recreated the next time a preview runs.",
+          owners: xcode),
         t("xcode-cache", "Xcode cache", .developer, "hammer.circle", ["Library/Caches/com.apple.dt.Xcode"], .safe,
-          "Xcode's own download and documentation cache.", "Quit Xcode first; it rebuilds the cache."),
+          "Xcode's own download and documentation cache.", "Quit Xcode first; it rebuilds the cache.", owners: xcode),
         t("simulator-caches", "Simulator caches", .developer, "iphone", ["Library/Developer/CoreSimulator/Caches"], .safe,
-          "Dyld and other caches the simulators build at boot.", "Rebuilt the next time a simulator boots (the first boot is slower)."),
+          "Dyld and other caches the simulators build at boot.", "Rebuilt the next time a simulator boots (the first boot is slower).",
+          owners: ["com.apple.iphonesimulator"]),
         CleanupTarget(
             id: "simulator-unavailable", title: "Simulator devices", group: .developer, symbol: "iphone.slash",
             relativePaths: ["Library/Developer/CoreSimulator/Devices"], safety: .review,
@@ -149,7 +169,8 @@ extension CleanupTarget {
             consequence: "Runs `xcrun simctl delete unavailable`. To remove others, use Xcode → Window → Devices and Simulators; they are recreated on demand.",
             command: "xcrun simctl delete unavailable"),
         t("test-simulators", "Xcode test simulators", .developer, "checkmark.seal", ["Library/Developer/XCTestDevices", "Library/Developer/XCPGDevices"], .safe,
-          "Simulator clones Xcode makes for parallel testing and playgrounds.", "Recreated when tests or playgrounds run again."),
+          "Simulator clones Xcode makes for parallel testing and playgrounds.", "Recreated when tests or playgrounds run again.",
+          owners: xcode),
         t("device-support", "Device support files", .developer, "cable.connector", [
             "Library/Developer/Xcode/iOS DeviceSupport", "Library/Developer/Xcode/watchOS DeviceSupport",
             "Library/Developer/Xcode/visionOS DeviceSupport", "Library/Developer/Xcode/tvOS DeviceSupport"], .review,
@@ -213,13 +234,17 @@ extension CleanupTarget {
           "macOS renders your current wallpaper again (it may look plain for a moment) and downloads an aerial video again if you use one."),
 
         // Tools, browsers and AI
-        t("jetbrains-cache", "JetBrains caches", .tools, "wrench.and.screwdriver", ["Library/Caches/JetBrains"], .safe,
-          "Indexes and downloads for JetBrains IDEs and Toolbox, including old IDE versions.", "Quit the IDE first; it re-indexes your project."),
+        // Listed one level down, per IDE version, because each version folder also holds Local History (the IDE's own
+        // record of your edits), which is never listed or moved.
+        t("jetbrains-cache", "JetBrains caches", .tools, "wrench.and.screwdriver", ["Library/Caches/JetBrains/*"], .safe,
+          "Indexes, caches and logs of JetBrains IDEs and Toolbox, listed for each IDE version, old versions included. Local History (the IDE's record of your edits) is never listed or moved.",
+          "Quit the IDE first; it re-indexes your project. Local History stays.", owners: jetBrainsIDEs, keeps: ["LocalHistory"]),
         t("vscode-cache", "VS Code and Cursor caches", .tools, "chevron.left.forwardslash.chevron.right", [
             "Library/Application Support/Code/Cache", "Library/Application Support/Code/CachedData",
             "Library/Application Support/Code/CachedExtensionVSIXs", "Library/Application Support/Cursor/Cache",
             "Library/Application Support/Cursor/CachedData"], .safe,
-          "Web caches and downloaded extension packages.", "Quit the editor first. Your settings and workspaces are not touched."),
+          "Web caches and downloaded extension packages.", "Quit the editor first. Your settings and workspaces are not touched.",
+          owners: ["com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92"]),
         t("browser-test-cache", "Test browsers (Playwright, Puppeteer, Cypress)", .tools, "safari", [
             "Library/Caches/ms-playwright", ".cache/puppeteer", "Library/Caches/Cypress"], .safe,
           "Browsers test tools downloaded for automated tests.", "Installed again by `npx playwright install` or the next test run.",
@@ -258,11 +283,13 @@ extension CleanupTarget {
         t("chat-caches", "Slack and Discord caches", .apps, "bubble.left.and.bubble.right", [
             "Library/Application Support/Slack/Cache", "Library/Application Support/Slack/Code Cache",
             "Library/Application Support/discord/Cache", "Library/Application Support/discord/Code Cache"], .safe,
-          "Images and web data the chat apps cache.", "Quit the app first; your messages are not touched."),
+          "Images and web data the chat apps cache.", "Quit the app first; your messages are not touched.",
+          owners: ["com.tinyspeck.slackmacgap", "com.hnc.Discord"]),
         t("mail-downloads", "Mail attachments opened", .apps, "envelope",
-          ["Library/Containers/com.apple.mail/Data/Library/Mail Downloads"], .safe,
-          "Copies of attachments you opened from Mail. The originals stay in your mailbox.",
-          "Mail makes a new copy the next time you open the attachment.", onRequest: true),
+          ["Library/Containers/com.apple.mail/Data/Library/Mail Downloads"], .review,
+          "Copies of attachments you opened from Mail. The originals stay in your mailbox, but if you edited an opened attachment and saved it, your changes may exist only here.",
+          "Mail makes a new copy the next time you open the attachment. Open anything you may have edited first, and save it elsewhere if you need it.",
+          onRequest: true),
         t("docker", "Docker Desktop data", .apps, "cube.box", ["Library/Containers/com.docker.docker/Data"], .manual,
           "Docker's virtual disk with your images, containers and volumes.",
           "Clean it from Docker: `docker system prune` or Docker Desktop → Troubleshoot. Deleting the file directly would destroy every container.",

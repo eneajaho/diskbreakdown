@@ -222,6 +222,26 @@ enum AppLeftovers {
         return items.sorted { ($0.bytes ?? 0) > ($1.bytes ?? 0) }
     }
 
+    /// Other apps with the same bundle identifier as `app` (compared ignoring case), such as "Blender" and
+    /// "Blender 3.6": they read and write the same leftovers, so removing them would break the app that stays.
+    static func appsSharingData(with app: InstalledApp, among others: [InstalledApp]) -> [InstalledApp] {
+        guard let id = app.bundleID?.lowercased() else { return [] }
+        let own = SafetyGuard.fold(SafetyGuard.realPath(app.url))
+        var seen: Set<String> = [own]
+        return others.filter { other in
+            guard other.bundleID?.lowercased() == id else { return false }
+            return seen.insert(SafetyGuard.fold(SafetyGuard.realPath(other.url))).inserted
+        }
+    }
+
+    /// The leftovers ticked when an app is chosen: those matched by bundle identifier that DiskBreakdown may remove,
+    /// and only for an app installed in the Applications folders that DiskBreakdown can move too, with no other app
+    /// sharing its identifier. Otherwise nothing: if the app stays, so does its data.
+    static func preselected(_ found: [Leftover], installed: Bool, appCanMove: Bool, sharingWith: [InstalledApp]) -> Set<String> {
+        guard installed, appCanMove, sharingWith.isEmpty else { return [] }
+        return Set(found.filter { $0.preselect && !SafetyGuard.isLinked($0.url.deletingLastPathComponent()) }.map(\.id))
+    }
+
     /// A reverse-DNS identifier with at least two parts and no path characters.
     static func isPlausibleBundleID(_ id: String) -> Bool {
         id.split(separator: ".").count >= 2 && !id.contains("/") && !id.hasPrefix(".") && !id.hasSuffix(".")
@@ -281,10 +301,18 @@ enum AppUninstaller {
 
     /// Moves the app (when `includeApp`) and the chosen leftovers to the Trash through `TrashService`:
     /// the app only from `appRoots`, leftovers only from ~/Library, protected ones never. When the app
-    /// can't be moved, its leftovers stay too.
+    /// can't be moved, its leftovers stay too, whether or not it was asked to move.
     static func uninstall(_ app: InstalledApp, includeApp: Bool, leftovers: [Leftover], home: URL,
                           appRoots: [URL], service: TrashService) -> Outcome {
         var outcome = Outcome()
+        if !includeApp, stillThereAndStuck(app, appRoots: appRoots, safety: service.safety) {
+            let reason = "\(app.name) is still installed and DiskBreakdown can't move it, so its data stay: an app that stays would recreate or miss them. Drag it to the Trash in Finder first."
+            if !leftovers.isEmpty {
+                outcome.trash.refused.append(reason)
+                service.log?.record(leftovers.map { .skipped($0.url, reason: reason) })
+            }
+            return outcome
+        }
         if includeApp {
             let appTrash = service.moveToTrash([SizedItem(url: app.url, bytes: app.bytes, isDirectory: true, modified: nil)],
                                                allowedRoots: appRoots, action: "Uninstall \(app.name): the app")
@@ -299,6 +327,19 @@ enum AppUninstaller {
             return outcome
         }
         return outcome.adding(leftovers, of: app, home: home, service: service)
+    }
+}
+
+extension AppUninstaller {
+    /// The app is still installed (in one of `appRoots`) and DiskBreakdown can't move it: installed by the App Store
+    /// or an installer (owned by another user), or refused by the guard. An app elsewhere (a disk image, Downloads)
+    /// isn't installed, so its leftovers may go, though none is ever ticked for it.
+    static func stillThereAndStuck(_ app: InstalledApp, appRoots: [URL], safety: SafetyGuard) -> Bool {
+        var info = stat()
+        guard lstat(app.url.path(percentEncoded: false), &info) == 0 else { return false }
+        let path = SafetyGuard.fold(SafetyGuard.realPath(app.url))
+        guard appRoots.contains(where: { SafetyGuard.isInside(path, SafetyGuard.fold(SafetyGuard.realPath($0))) }) else { return false }
+        return app.needsFinderToMove || info.st_uid != getuid() || (try? safety.check(app.url, allowedRoots: appRoots)) == nil
     }
 }
 

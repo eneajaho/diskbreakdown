@@ -14,6 +14,8 @@ struct TargetState: Sendable, Equatable {
     var partial = false
     /// Items the user ticked for removal.
     var selected: Set<URL> = []
+    /// The user changed the ticks (even to none): rescans keep their choice instead of the defaults.
+    var userChose = false
 
     var selectedBytes: Int64 { items.filter { selected.contains($0.url) }.reduce(0) { $0 + $1.frees } }
     /// What removing everything here would give back (less than `total` when files share space with copies).
@@ -56,6 +58,8 @@ final class AppModel {
     var projectJunk: [ProjectFolder] = []
     var projectScanning = false
     var projectSelected: Set<URL> = []
+    /// The user changed the project ticks: a new search keeps their choice instead of the defaults.
+    var projectSelectionChosen = false
     /// Targets inside other apps' containers that the user asked to measure.
     var measureRequested: Set<String> = []
     var projectRoots: [URL]
@@ -240,8 +244,9 @@ final class AppModel {
             guard FileManager.default.fileExists(atPath: root.path) else { continue }
             exists = true
             if (try? FileManager.default.contentsOfDirectory(atPath: root.path)) == nil { unreadable = true; continue }
-            // Locations that belong to another target are skipped before measuring, so nothing is read twice.
-            items += await SizeScanner.children(of: root, skipping: target.excludesOtherTargets ? otherTargetPaths(than: target) : [],
+            // Folders that are (or hold) another target's location are skipped before measuring, so nothing is read
+            // twice and nothing another location owns is offered here as part of a bigger folder.
+            items += await SizeScanner.children(of: root, skipping: target.childrenLeftOut(among: targets, home: home),
                                                 cache: cache)
         }
         items.sort { $0.bytes > $1.bytes }
@@ -256,9 +261,8 @@ final class AppModel {
         state.partial = items.contains { $0.unreadable > 0 }
         state.isScanning = false
         // Safe targets start fully selected; review targets start empty. Keep the user's picks on rescans.
-        let urls = Set(items.map(\.url))
-        state.selected = state.selected.intersection(urls)
-        if state.selected.isEmpty { state.selected = defaultSelection(items, in: target) }
+        state.selected = SelectionMemory.next(previous: state.selected, userChose: state.userChose,
+                                              available: Set(items.map(\.url))) { defaultSelection(items, in: target) }
         states[target.id] = state
         if target.id == Self.worktreesID { loadWorktreeStates(items.map(\.url)) }
     }
@@ -302,30 +306,31 @@ final class AppModel {
         return ("Not checked with git yet, so it may hold uncommitted or unpushed work", true)
     }
 
-    private func otherTargetPaths(than target: CleanupTarget) -> Set<String> {
-        Set(targets.filter { $0.id != target.id }.flatMap { $0.roots(home: home) }.map(SafetyGuard.realPath))
-    }
-
     /// Safe targets start fully ticked (minus Apple's and running apps' caches); review targets start empty.
     private func defaultSelection(_ items: [SizedItem], in target: CleanupTarget) -> Set<URL> {
         guard target.safety == .safe, target.action == .trashChildren else { return [] }
-        let running = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        let running = Self.runningApps()
         // DiskBreakdown's own removal log (in ~/Library/Logs) is listed but never ticked.
         let ownLog = trashService.log.map { SafetyGuard.realPath($0.file.deletingLastPathComponent()) }
-        return Set(items.filter { Self.mayPreselect($0, in: target, running: running)
+        return Set(items.filter { target.mayPreselect($0, running: running)
             && SafetyGuard.realPath($0.url) != ownLog }.map(\.url))
     }
 
-    /// Caches of Apple's own apps and of running apps are listed but not ticked.
-    /// Anything reached through a link (a cache folder that points somewhere else) is listed but not ticked:
-    /// the link could lead anywhere, so the user decides, and the confirmation sheet shows where it really is.
-    static func mayPreselect(_ item: SizedItem, in target: CleanupTarget, running: Set<String>) -> Bool {
-        if SafetyGuard.isLinked(item.url.deletingLastPathComponent()) { return false }
-        guard target.excludesOtherTargets else { return true }
-        let name = item.name
-        let folded = SafetyGuard.fold(name)
-        if folded.hasPrefix("com.apple.") { return false }
-        return !running.contains { SafetyGuard.fold($0) == folded }
+    /// Bundle identifiers of the apps open right now, with their names (for "Xcode is open").
+    static func runningApps() -> [String: String] {
+        var apps: [String: String] = [:]
+        for app in NSWorkspace.shared.runningApplications {
+            guard let id = app.bundleIdentifier else { continue }
+            apps[id] = app.localizedName ?? id
+        }
+        return apps
+    }
+
+    /// The last check before an item of `target` moves: not another location's folder, not in use by an open app.
+    /// Sendable, so the moves can run off the main thread.
+    func moveRefusal(for target: CleanupTarget) -> @Sendable (URL) -> String? {
+        let running = Self.runningApps(), claimed = CleanupTarget.claimedFolders(of: targets, home: home)
+        return { target.moveRefusal($0, claimed: claimed, running: running) }
     }
 
     func scanLargeFiles() {
@@ -352,8 +357,8 @@ final class AppModel {
             projectJunk = await ProjectFolderFinder.find(under: roots, cache: cache, home: home)
             Task.detached(priority: .utility) { cache.save() }
             let found = Set(projectJunk.map(\.id))
-            projectSelected = projectSelected.intersection(found)
-            if projectSelected.isEmpty { projectSelected = Set(projectJunk.filter(\.preselect).map(\.id)) }
+            projectSelected = SelectionMemory.next(previous: projectSelected, userChose: projectSelectionChosen,
+                                                   available: found) { Set(projectJunk.filter(\.preselect).map(\.id)) }
             projectScanning = false
         }
     }
@@ -363,13 +368,20 @@ final class AppModel {
     func toggle(_ url: URL, in targetID: String) {
         var s = state(targetID)
         if s.selected.contains(url) { s.selected.remove(url) } else { s.selected.insert(url) }
+        s.userChose = true
         states[targetID] = s
     }
 
     func setAll(_ on: Bool, in targetID: String) {
         var s = state(targetID)
         s.selected = on ? Set(s.items.map(\.url)) : []
+        s.userChose = true
         states[targetID] = s
+    }
+
+    func setProject(_ id: URL, selected on: Bool) {
+        if on { projectSelected.insert(id) } else { projectSelected.remove(id) }
+        projectSelectionChosen = true
     }
 
     // MARK: Actions
@@ -401,6 +413,7 @@ final class AppModel {
     /// The checks and moves run off the main thread, so the window stays responsive.
     func trash(_ items: [SizedItem], in target: CleanupTarget, shown: [URL: GitInspector.WorktreeState?]? = nil) async {
         let service = trashService, roots = target.roots(home: home), action = target.title
+        let refuse = moveRefusal(for: target)
         let outcome = await Task.detached(priority: .userInitiated) { () -> TrashOutcome in
             var kept: [(item: SizedItem, reason: String)] = []
             if let shown {
@@ -410,7 +423,8 @@ final class AppModel {
             }
             let keptURLs = Set(kept.map(\.item.url))
             service.log?.record(kept.map { .skipped($0.item.url, reason: $0.reason) })
-            var outcome = service.moveToTrash(items.filter { !keptURLs.contains($0.url) }, allowedRoots: roots, action: action)
+            var outcome = service.moveToTrash(items.filter { !keptURLs.contains($0.url) }, allowedRoots: roots,
+                                              action: action, refuse: refuse)
             outcome.refused += kept.map { "\($0.item.name) stays: \($0.reason)." }
             return outcome
         }.value
@@ -446,12 +460,14 @@ final class AppModel {
     /// Moves every entry of `plan` to the Trash (each through the safety guard), then measures those locations again.
     func quickClean(_ plan: [QuickCleanEntry]) async {
         let service = trashService
-        let work = plan.map { (items: $0.items, roots: $0.target.roots(home: home), action: "Quick Clean · \($0.target.title)") }
+        let work = plan.map { (items: $0.items, roots: $0.target.roots(home: home), action: "Quick Clean · \($0.target.title)",
+                               refuse: moveRefusal(for: $0.target)) }
         // Checked and moved off the main thread, so the window stays responsive.
         let total = await Task.detached(priority: .userInitiated) { () -> TrashOutcome in
             var total = TrashOutcome()
             for entry in work {
-                let outcome = service.moveToTrash(entry.items, allowedRoots: entry.roots, action: entry.action)
+                let outcome = service.moveToTrash(entry.items, allowedRoots: entry.roots, action: entry.action,
+                                                  refuse: entry.refuse)
                 total.moved += outcome.moved
                 total.bytes += outcome.bytes
                 total.refused += outcome.refused

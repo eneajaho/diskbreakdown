@@ -69,13 +69,15 @@ enum SizeScanner {
     }
 
     /// Measures each direct child of `folder`, largest first. Symbolic links are listed with size 0.
-    /// Children whose real path is in `skipping` are left out without being measured.
+    /// Children whose real path is in `skipping` are left out without being measured (compared ignoring case,
+    /// as the Mac's disk does).
     static func children(of folder: URL, skipping: Set<String> = [], cache: DirSizeCache? = nil,
                          progress: (@Sendable (Int64) -> Void)? = nil) async -> [SizedItem] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
         guard let entries = try? FileManager.default.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: keys, options: []) else { return [] }
-        let wanted = skipping.isEmpty ? entries : entries.filter { !skipping.contains(SafetyGuard.realPath($0)) }
+        let skipped = Set(skipping.map(SafetyGuard.fold))
+        let wanted = skipping.isEmpty ? entries : entries.filter { !skipped.contains(SafetyGuard.fold(SafetyGuard.realPath($0))) }
         return await withTaskGroup(of: SizedItem.self) { group in
             for entry in wanted {
                 group.addTask {

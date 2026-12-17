@@ -17,6 +17,10 @@ final class DirSizeCache: @unchecked Sendable {
         /// Newest modification time inside, seconds since 1970.
         var newest: Int
         /// What deleting it would give back (see `BulkWalker.Result.freeable`).
+        /// Known limit: this can go stale without any event inside the folder. A clone or hard link shares blocks
+        /// with a peer elsewhere (pnpm's store, the NuGet cache); when that peer is deleted, these blocks become
+        /// private and deleting this folder would free more than remembered. It is only a number on screen (it
+        /// never decides what moves), and it is right again once anything inside changes or the cache is reset.
         var freeable: Int64 = 0
     }
 
@@ -224,12 +228,17 @@ enum FSEventsHistory {
             return DirSizeCache.Changes(invalidateAll: true)
         }
         let completed = collector.done.wait(timeout: .now() + timeout) == .success
-        FSEventStreamStop(stream)
-        FSEventStreamInvalidate(stream)
-        FSEventStreamRelease(stream)
-        collector.lock.lock(); defer { collector.lock.unlock() }
-        var result = collector.changes
-        if !completed { result.invalidateAll = true }
-        return result
+        // The callback gets the collector unretained, so it must outlive every callback: after the stream is stopped
+        // and invalidated, wait for anything already queued (a late callback after a timeout) before letting it go.
+        return withExtendedLifetime(collector) {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            queue.sync {}
+            FSEventStreamRelease(stream)
+            collector.lock.lock(); defer { collector.lock.unlock() }
+            var result = collector.changes
+            if !completed { result.invalidateAll = true }
+            return result
+        }
     }
 }
