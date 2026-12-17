@@ -34,6 +34,8 @@ struct TargetDetailView: View {
                 ItemList(items: state.items,
                          selected: target.action == .trashChildren ? state.selected : nil,
                          toggle: { model.toggle($0, in: target.id) },
+                         // While git checks the ticked worktrees, the ticks are what is being checked: locked.
+                         locked: model.checkingWorktrees,
                          showParent: target.relativePaths.contains { $0.hasSuffix("/*") },
                          note: target.id == "agent-worktrees" ? { model.worktreeNote($0) } : nil)
             }
@@ -84,6 +86,7 @@ struct TargetDetailView: View {
                         .monospacedDigit()
                 }
                 .controlSize(.small)
+                .disabled(model.checkingWorktrees)
             }
         }
         .padding(20)
@@ -132,6 +135,8 @@ struct ItemList: View {
     /// nil hides the checkboxes.
     let selected: Set<URL>?
     var toggle: (URL) -> Void = { _ in }
+    /// The checkboxes show the ticks but can't be changed.
+    var locked = false
     var showParent = false
     /// An extra line under an item's name; `warning` tints it.
     var note: ((SizedItem) -> (text: String, warning: Bool)?)? = nil
@@ -145,6 +150,7 @@ struct ItemList: View {
                     }
                     .toggleStyle(.checkbox)
                     .labelsHidden()
+                    .disabled(locked)
                     .accessibilityLabel("Select \(item.name)")
                 }
                 Image(nsImage: NSWorkspace.shared.icon(forFile: item.url.path))

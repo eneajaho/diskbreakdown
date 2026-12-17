@@ -94,7 +94,10 @@ final class AppModel {
 
     private var scanTask: Task<Void, Never>?
     /// Reads the worktrees' git state after a scan; a newer scan cancels it, so old answers never land.
+    /// nil once it has answered.
     private var worktreeTask: Task<Void, Never>?
+    /// Asks git about the ticked worktrees before the confirmation list opens; a rescan cancels it.
+    private var confirmTask: Task<Void, Never>?
     private let historyStore: HistoryStore
     private let scanCache: ScanCache
     private let ledger: FreedLedger
@@ -233,6 +236,8 @@ final class AppModel {
     }
 
     func scan(_ target: CleanupTarget, cache: DirSizeCache? = nil) async {
+        // A git check for the confirmation list started before this scan would answer for the old list.
+        if target.id == Self.worktreesID { cancelWorktreeConfirmation() }
         var state = self.state(target.id)
         state.isScanning = true
         states[target.id] = state
@@ -278,6 +283,7 @@ final class AppModel {
         worktreeTask = Task {
             let found = await Task.detached(priority: .utility) { Self.readWorktreeStates(folders) }.value
             guard !Task.isCancelled else { return }
+            worktreeTask = nil
             worktreeStates = found
             worktreeUnknown = Set(folders).subtracting(found.keys)
             // Never leave a worktree with work in it ticked, nor one git couldn't check.
@@ -299,11 +305,7 @@ final class AppModel {
     /// The git line under a worktree row: what deleting it would lose. A worktree git hasn't answered for (yet)
     /// is a warning: it may hold work.
     func worktreeNote(_ item: SizedItem) -> (text: String, warning: Bool)? {
-        if let state = worktreeStates[item.url] { return (state.summary, state.losesWork) }
-        if worktreeUnknown.contains(item.url) {
-            return ("git couldn't check this worktree, so it may hold uncommitted or unpushed work", true)
-        }
-        return ("Not checked with git yet, so it may hold uncommitted or unpushed work", true)
+        WorktreeConfirmation.note(worktreeStates[item.url], checked: worktreeUnknown.contains(item.url))
     }
 
     /// Safe targets start fully ticked (minus Apple's and running apps' caches); review targets start empty.
@@ -387,24 +389,40 @@ final class AppModel {
     // MARK: Actions
 
     /// Opens the confirmation list for the ticked items of one location. Worktrees are checked with git again
-    /// first (off the main thread), so the list says what removing each one would lose right now.
+    /// first (off the main thread), so the list says what removing each one would lose right now. The ticked
+    /// worktrees are captured before git runs, and the list holds exactly those (the ticks are locked meanwhile).
     func confirmTrash(for target: CleanupTarget) {
         guard target.id == Self.worktreesID else {
             pendingTrash = trashRequest(for: target)
             return
         }
+        cancelWorktreeConfirmation()
+        // The answers read after the scan would land over these fresher ones; this check reads every row instead.
+        let rowsUnanswered = worktreeTask != nil
+        worktreeTask?.cancel()
+        worktreeTask = nil
         let s = state(target.id)
-        let folders = s.items.filter { s.selected.contains($0.url) }.map(\.url)
+        let confirmation = WorktreeConfirmation(items: s.items, selected: s.selected)
+        let folders = rowsUnanswered ? s.items.map(\.url) : confirmation.folders
         checkingWorktrees = true
-        Task {
+        confirmTask = Task {
             let fresh = await Task.detached(priority: .userInitiated) { Self.readWorktreeStates(folders) }.value
+            guard !Task.isCancelled else { return }
             for folder in folders {
                 worktreeStates[folder] = fresh[folder]
                 if fresh[folder] == nil { worktreeUnknown.insert(folder) } else { worktreeUnknown.remove(folder) }
             }
             checkingWorktrees = false
-            pendingTrash = trashRequest(for: target)
+            confirmTask = nil
+            pendingTrash = worktreeTrashRequest(target, confirmation, fresh: fresh)
         }
+    }
+
+    /// Drops a git check started for the confirmation list; its answer would be about another list.
+    private func cancelWorktreeConfirmation() {
+        confirmTask?.cancel()
+        confirmTask = nil
+        checkingWorktrees = false
     }
 
     /// Moves exactly `items` (what the confirmation sheet listed) of one location. For worktrees, `shown` is
@@ -485,9 +503,14 @@ final class AppModel {
     }
 
     /// Large files and project folders: the allowed root is the home folder, and the guard
-    /// still refuses the home folder's protected top-level folders themselves.
-    func trashLargeFiles(_ items: [SizedItem]) {
-        report(trashService.moveToTrash(items, allowedRoots: [home], action: "Large files"))
+    /// still refuses the home folder's protected top-level folders themselves. Checked and moved off the main
+    /// thread, so the window stays responsive.
+    func trashLargeFiles(_ items: [SizedItem]) async {
+        let service = trashService, home = home
+        let outcome = await Task.detached(priority: .userInitiated) {
+            service.moveToTrash(items, allowedRoots: [home], action: "Large files")
+        }.value
+        report(outcome)
         let asked = Set(items.map(\.url))
         largeFiles.removeAll { asked.contains($0.url) && !FileManager.default.fileExists(atPath: $0.url.path) }
         largeSelected.subtract(asked)

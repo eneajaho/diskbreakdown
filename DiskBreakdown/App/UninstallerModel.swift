@@ -166,16 +166,19 @@ final class UninstallerModel {
     // MARK: Trash
 
     /// Moves exactly what the confirmation sheet listed: the app (when `includeApp`) and `leftovers`.
-    func uninstall(_ app: InstalledApp, includeApp moveApp: Bool, leftovers chosenLeftovers: [Leftover], using model: AppModel) {
+    /// The checks and moves run off the main thread, so the window stays responsive.
+    func uninstall(_ app: InstalledApp, includeApp moveApp: Bool, leftovers chosenLeftovers: [Leftover], using model: AppModel) async {
         refreshRunning()
         if let refusal = refusal(for: app) {
             hint = refusal.description
             return
         }
         // Exactly what the sheet showed: if the app can no longer be moved, AppUninstaller keeps its data too.
-        let outcome = AppUninstaller.uninstall(app, includeApp: moveApp,
-                                               leftovers: chosenLeftovers, home: model.home,
-                                               appRoots: AppCatalog.roots(home: model.home), service: model.trashService)
+        let home = model.home, service = model.trashService, appRoots = AppCatalog.roots(home: model.home)
+        let outcome = await Task.detached(priority: .userInitiated) {
+            AppUninstaller.uninstall(app, includeApp: moveApp, leftovers: chosenLeftovers, home: home,
+                                     appRoots: appRoots, service: service)
+        }.value
         model.report(outcome.trash)
         if outcome.appNeedsFinder {
             hint = "\(app.name) belongs to the system (installed by the App Store or an installer), so macOS needs your password to move it. Click Show in Finder and drag it to the Trash; then move its leftovers here."

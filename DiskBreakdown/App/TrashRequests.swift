@@ -1,75 +1,32 @@
 import Foundation
 
-/// Everything one "Move to Trash" would move, shown item by item in `TrashConfirmSheet` before
-/// anything moves. Every page builds one of these instead of moving straight away.
-struct TrashRequest: Identifiable {
-    struct Line: Identifiable {
-        var id: URL { url }
-        let url: URL
-        let isDirectory: Bool
-        /// nil when not measured yet (an app leftover the user never opened).
-        let bytes: Int64?
-        let frees: Int64?
-        /// An extra line under the path, e.g. "Cache" or "main · merged".
-        var note: String? = nil
-        /// Something the user should read before moving it, e.g. uncommitted work.
-        var warning: String? = nil
-    }
-
-    struct Section: Identifiable {
-        let id: String
-        /// nil for a request with a single group.
-        let title: String?
-        var detail: String? = nil
-        let lines: [Line]
-    }
-
-    let id = UUID()
-    /// What the user asked for, e.g. "npm cache" or "Quick Clean".
-    let action: String
-    /// What happens to these items and how to get them back.
-    let consequence: String
-    let sections: [Section]
-    /// Runs after the user confirms; does the move, reports and measures again. It moves exactly the items
-    /// listed here, captured when the request was made, never whatever is ticked by the time the user confirms
-    /// (a scan or a leftover search finishing meanwhile must not add anything unseen).
-    let perform: @MainActor () async -> Void
-
-    var lines: [Line] { sections.flatMap(\.lines) }
-    var count: Int { lines.count }
-    var frees: Int64 { lines.reduce(0) { $0 + ($1.frees ?? 0) } }
-    var warnings: Int { lines.filter { $0.warning != nil }.count }
-}
-
-extension TrashRequest.Line {
-    init(_ item: SizedItem, note: String? = nil, warning: String? = nil) {
-        self.init(url: item.url, isDirectory: item.isDirectory, bytes: item.bytes, frees: item.frees,
-                  note: note, warning: warning ?? Self.linkWarning(item.url))
-    }
-
-    /// Said when the folder holding the item is reached through a link, so the user sees where it really is.
-    static func linkWarning(_ url: URL) -> String? {
-        let parent = url.deletingLastPathComponent()
-        guard SafetyGuard.isLinked(parent) else { return nil }
-        return "Reached through a link: it is really in " + SafetyGuard.realPath(parent)
-    }
-}
-
 // MARK: Requests per page
 
 extension AppModel {
-    /// The ticked items of one location. For worktrees, what git says about each (use `confirmTrash(for:)`, which
-    /// asks git again first); what the list shows is what each one is checked against right before it moves.
+    /// The ticked items of one location. For worktrees, use `confirmTrash(for:)`: it captures the ticked worktrees
+    /// and asks git about them again first (`worktreeTrashRequest`). Called here directly, a worktree line says
+    /// what git said last.
     func trashRequest(for target: CleanupTarget) -> TrashRequest {
         let s = state(target.id)
+        if target.id == Self.worktreesID {
+            return worktreeTrashRequest(target, WorktreeConfirmation(items: s.items, selected: s.selected), fresh: worktreeStates)
+        }
         let items = s.items.filter { s.selected.contains($0.url) }
-        let isWorktrees = target.id == Self.worktreesID
-        let shown: [URL: GitInspector.WorktreeState?]? = isWorktrees
-            ? Dictionary(uniqueKeysWithValues: items.map { ($0.url, worktreeStates[$0.url]) }) : nil
-        let lines = items.map { item -> TrashRequest.Line in
-            let note = isWorktrees ? worktreeNote(item) : nil
-            return TrashRequest.Line(item, note: note?.warning == false ? note?.text : nil,
-                                     warning: note?.warning == true ? note?.text : nil)
+        return TrashRequest(action: target.title, consequence: target.consequence,
+                            sections: [.init(id: target.id, title: nil,
+                                             lines: flaggingRefusals(items.map { TrashRequest.Line($0) }, of: target))]) { [weak self] in
+            await self?.trash(items, in: target, shown: nil)
+        }
+    }
+
+    /// The worktrees captured in `confirmation`, each with what git said in `fresh` (this check). Moves exactly
+    /// those, each checked with git again right before it moves.
+    func worktreeTrashRequest(_ target: CleanupTarget, _ confirmation: WorktreeConfirmation,
+                              fresh: [URL: GitInspector.WorktreeState]) -> TrashRequest {
+        let items = confirmation.items
+        let shown = confirmation.shown(fresh: fresh)
+        let lines = confirmation.lines(fresh: fresh).map { line in
+            TrashRequest.Line(line.item, note: line.warning ? nil : line.text, warning: line.warning ? line.text : nil)
         }
         return TrashRequest(action: target.title, consequence: target.consequence,
                             sections: [.init(id: target.id, title: nil, lines: flaggingRefusals(lines, of: target))]) { [weak self] in
@@ -96,10 +53,8 @@ extension AppModel {
     private func flaggingRefusals(_ lines: [TrashRequest.Line], of target: CleanupTarget) -> [TrashRequest.Line] {
         let refusal = moveRefusal(for: target)
         return lines.map { line in
-            guard line.warning == nil, let reason = refusal(line.url) else { return line }
-            var flagged = line
-            flagged.warning = reason + " Unless that changes, it is skipped."
-            return flagged
+            guard let reason = refusal(line.url) else { return line }
+            return line.adding(warning: reason + " Unless that changes, it is skipped.")
         }
     }
 
@@ -108,7 +63,7 @@ extension AppModel {
         return TrashRequest(action: "Large files",
                             consequence: "Your own files. Make sure you have a copy of anything you still need.",
                             sections: [.init(id: "large", title: nil, lines: items.map { TrashRequest.Line($0) })]) { [weak self] in
-            self?.trashLargeFiles(items)
+            await self?.trashLargeFiles(items)
         }
     }
 
@@ -141,8 +96,9 @@ extension DuplicatesModel {
                                         detail: "Keeps " + kept.joined(separator: ", "),
                                         lines: group.files.filter { chosen.contains($0.path) }.map {
                                             TrashRequest.Line(url: $0.url, isDirectory: false, bytes: $0.bytes, frees: $0.privateBytes,
-                                                              warning: TrashRequest.Line.linkWarning($0.url)
-                                                                ?? ($0.inRepository ? "Inside a code repository: the project may need this copy where it is." : nil))
+                                                              warning: TrashRequest.Line.combined(
+                                                                TrashRequest.Line.linkWarning($0.url),
+                                                                $0.inRepository ? "Inside a code repository: the project may need this copy where it is." : nil))
                                         })
         }
         return TrashRequest(action: "Duplicates",
@@ -170,15 +126,16 @@ extension UninstallerModel {
         if !leftovers.isEmpty {
             sections.append(.init(id: "leftovers", title: "What it left in your Library", lines: leftovers.map {
                 TrashRequest.Line(url: $0.url, isDirectory: true, bytes: $0.bytes, frees: $0.bytes, note: $0.kind.title,
-                                  warning: TrashRequest.Line.linkWarning($0.url)
-                                    ?? (shared.isEmpty ? nil : "Also used by " + shared.joined(separator: ", ") + ", which has the same identifier."))
+                                  warning: TrashRequest.Line.combined(
+                                    TrashRequest.Line.linkWarning($0.url),
+                                    shared.isEmpty ? nil : "Also used by " + shared.joined(separator: ", ") + ", which has the same identifier."))
             }))
         }
         return TrashRequest(action: moveApp ? "Uninstall \(app.name)" : "Remove \(app.name)'s data",
                             consequence: moveApp ? "\(app.name)'s settings and data go too, so if you install it again it starts fresh."
                                 : "\(app.name) stays installed; the data below go, so it starts fresh the next time it opens.",
                             sections: sections) { [weak self] in
-            self?.uninstall(app, includeApp: moveApp, leftovers: leftovers, using: model)
+            await self?.uninstall(app, includeApp: moveApp, leftovers: leftovers, using: model)
         }
     }
 }
