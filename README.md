@@ -34,7 +34,7 @@ DiskBreakdown needs macOS 15 or later.
   Each one shows the tool's own cleanup command to copy, where it has one.
 - **What deleting really frees.** APFS clones and hard links mean a folder's size on disk isn't always what you get back. For example, pnpm `node_modules` share files with pnpm's store, and .NET `bin` folders share files with the NuGet cache. DiskBreakdown asks APFS for each file's private size and shows both numbers.
 - **Project build folders** across your code folders and coding-agent worktrees: about 70 rules (`node_modules`, `.venv`, `Pods`, `bin/obj`, `target`, `build`, `dist`, `.gradle`, `.dart_tool`, `.terraform`, Unity `Library`…). A summary shows the totals by kind and by last change.
-- **Coding-agent worktrees** show their branch, uncommitted files, and whether they're merged or pushed. Worktrees that would lose work are flagged and never preselected.
+- **Coding-agent worktrees** show their branch, uncommitted files, and whether they're merged or pushed. Worktrees that would lose work, or that git hasn't checked, are flagged and never preselected. Each one is checked with git again when the confirmation list opens and right before it moves, and stays if it gained work in between. A folder that is a repository of its own also counts its other branches, tags and stash: any commit that is on no remote.
 - **Large files**, with charts by age and kind, and a **folder browser** with size bars.
 - **Duplicates:** files with identical contents. One copy of each group always stays.
 - **App uninstaller:** removes an app and what it left in `~/Library`, matched only by its exact bundle identifier or exact name.
@@ -61,10 +61,11 @@ It's fast. Folders are measured with `getattrlistbulk` on a few threads, and a c
   - *Safe* (caches, build data): preselected.
   - *Review first* (your files, archives, backups): start unselected.
   - *Clean up elsewhere* (the Trash, Docker): only measured.
-- **Project build folders count only when** their project file sits next to them. Anything git tracks is never listed, and generic names (`build`, `dist`, `bin`) are "safe" only when git ignores them. Everything is checked again right before it moves, and a folder with a repository inside is never moved.
+- **Project build folders count only when** their project file sits next to them. Anything git tracks is never listed (also when the folder on disk is spelled with other capitals or another Unicode form than in git), and generic names (`build`, `dist`, `bin`) are "safe" only when git ignores them. Nothing inside an app or another package is listed. A folder with a repository anywhere inside is never listed or moved; only the package checkouts SwiftPM and Xcode manage themselves (`.build/checkouts`, `SourcePackages/checkouts`) don't count. A folder written to in the last 10 minutes, anywhere inside, isn't preselected. Everything is checked again right before it moves, and a folder written to since the search stays.
 - **The only commands DiskBreakdown runs:**
-  - `xcrun simctl delete unavailable`, with a fixed environment.
-  - Read-only `git` calls with fixed arguments, without a shell and with a timeout. Hooks, fsmonitor, submodule recursion, external diff tools and every filter driver are turned off, and git never contacts a remote (not even the lazy fetch of a partial clone), so a repository's own config can't make DiskBreakdown run a program.
+  - `/usr/bin/xcode-select -p`, once, to learn whether Xcode or the Command Line Tools are installed. Without them `git` and `xcrun` would only open Apple's installer, so DiskBreakdown never runs them then.
+  - `xcrun simctl delete unavailable`, only when you press its button and confirm, with a fixed environment, no input and a one-minute timeout. It deletes the simulators it removes for good: they don't go to the Trash.
+  - Read-only `git` calls with fixed arguments, without a shell, with a timeout and a cap on their output. Hooks, fsmonitor, submodule recursion, external diff tools and every filter driver are turned off (when a filter driver's name isn't plain ASCII, `git status` isn't run at all), and git never contacts a remote (not even the lazy fetch of a partial clone), so a repository's own config can't make DiskBreakdown run a program.
 
 DiskBreakdown isn't sandboxed, because it has to measure folders across your home folder. Some folders (Mail, backups) also need **Full Disk Access**, and the app explains how to grant it.
 
