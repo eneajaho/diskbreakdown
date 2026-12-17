@@ -1,7 +1,7 @@
 #!/bin/bash
-# Build a notarized DiskBreakdown DMG that opens on any Mac without warnings (no App Store needed).
+# Build a notarized DiskBreakdown DMG (app and DMG both notarized and stapled) that opens on any Mac without warnings (no App Store needed).
 #
-#   bash scripts/release.sh          # archive -> Developer ID export -> DMG -> notarize -> staple -> check
+#   bash scripts/release.sh          # archive -> Developer ID export -> notarize + staple the app -> DMG -> notarize + staple the DMG -> check
 #   SKIP_NOTARIZE=1 bash scripts/release.sh   # everything except Apple's check (the DMG will warn on other Macs)
 #
 # One-time setup (only the account holder can do these):
@@ -63,6 +63,16 @@ SIGNATURE="$(codesign -dvv "$APP" 2>&1)"
 grep -q "Authority=Developer ID Application" <<<"$SIGNATURE" && grep -Eq "flags=.*runtime" <<<"$SIGNATURE" \
   || { echo "error: the app is not signed with Developer ID and the hardened runtime" >&2; exit 1; }
 
+if [[ "${SKIP_NOTARIZE:-0}" != "1" ]]; then
+  # The app gets its own ticket, so a copy dragged out of the DMG also opens on a Mac with no internet.
+  echo "== notarize the app (Apple scans it; usually a few minutes)"
+  ditto -c -k --keepParent "$APP" "$OUT/DiskBreakdown-app.zip"
+  xcrun notarytool submit "$OUT/DiskBreakdown-app.zip" --keychain-profile "$PROFILE" --wait
+  xcrun stapler staple "$APP"
+  spctl --assess --type execute -v "$APP"
+  rm "$OUT/DiskBreakdown-app.zip"
+fi
+
 echo "== DMG"
 STAGE="$OUT/dmg"
 mkdir -p "$STAGE"
@@ -73,7 +83,7 @@ hdiutil create -volname "DiskBreakdown $VERSION" -srcfolder "$STAGE" -ov -format
 codesign --sign "$IDENTITY" --timestamp "$DMG"
 
 if [[ "${SKIP_NOTARIZE:-0}" != "1" ]]; then
-  echo "== notarize (Apple scans it; usually a few minutes)"
+  echo "== notarize the DMG"
   xcrun notarytool submit "$DMG" --keychain-profile "$PROFILE" --wait
   xcrun stapler staple "$DMG"
   echo "== Gatekeeper check"
