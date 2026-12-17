@@ -1,0 +1,5 @@
+# Cloudflare Pages redirects. www → apex is handled by Cloudflare at the DNS level, not here.
+# Short links to the newest release (302: the target changes with every release).
+/download   https://github.com/eneajaho/diskbreakdown/releases/latest/download/DiskBreakdown.dmg   302
+/releases   https://github.com/eneajaho/diskbreakdown/releases   302
+/source     https://github.com/eneajaho/diskbreakdown   302

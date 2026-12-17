@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DiskBreakdown: see where your Mac’s disk space went, and get it back safely</title>
+  <meta name="description" content="A free, open-source Mac app that shows where your disk space went and moves only what you pick to the Trash. You see every item, its path and size before anything moves. macOS 15 or later.">
+  <link rel="canonical" href="https://diskbreakdown.com/">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#F5F7F5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0B1613" media="(prefers-color-scheme: dark)">
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="64x64" href="/assets/favicon-64.png">
+  <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="DiskBreakdown">
+  <meta property="og:url" content="https://diskbreakdown.com/">
+  <meta property="og:title" content="DiskBreakdown: nothing moves until you’ve seen it">
+  <meta property="og:description" content="A free, open-source Mac app that shows where your disk space went and moves only what you pick to the Trash.">
+  <meta property="og:image" content="https://diskbreakdown.com/assets/og.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="DiskBreakdown’s app icon next to its overview: a treemap of a whole Mac disk, and the list you confirm before anything moves to the Trash">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="DiskBreakdown: nothing moves until you’ve seen it">
+  <meta name="twitter:description" content="A free, open-source Mac app that shows where your disk space went and moves only what you pick to the Trash.">
+  <meta name="twitter:image" content="https://diskbreakdown.com/assets/og.png">
+  <meta name="twitter:image:alt" content="DiskBreakdown’s app icon next to its overview: a treemap of a whole Mac disk, and the list you confirm before anything moves to the Trash">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <svg width="0" height="0" class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-download" viewBox="0 0 20 20"><path d="M10 2.75v10m0 0-4-4m4 4 4-4M3.5 13.5v1.75c0 .69.56 1.25 1.25 1.25h10.5c.69 0 1.25-.56 1.25-1.25V13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-github" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 18 16"><path d="M1.75 3.25c0-.55.45-1 1-1h3.9l1.6 1.75h7c.55 0 1 .45 1 1v8.25c0 .55-.45 1-1 1H2.75c-.55 0-1-.45-1-1z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M6.86 1.66a1.32 1.32 0 0 1 2.28 0l6.2 10.7A1.32 1.32 0 0 1 14.2 14.3H1.8a1.32 1.32 0 0 1-1.14-1.97zM8 5a.8.8 0 0 0-.8.8v3.5a.8.8 0 0 0 1.6 0V5.8A.8.8 0 0 0 8 5zm0 5.9a.95.95 0 1 0 0 1.9.95.95 0 0 0 0-1.9z"/></symbol>
+    <symbol id="i-tick" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9" stroke="none"/><path d="m6 10.2 2.6 2.6L14 7.4" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </svg>
+
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="hdr">
+    <div class="wrap hdr-in">
+      <a class="brand" href="#top" aria-label="DiskBreakdown, back to top">
+        <img src="/assets/icon-256.webp" width="28" height="28" alt="">
+        <span>DiskBreakdown</span>
+      </a>
+      <nav class="hdr-nav" aria-label="Main">
+        <ul>
+          <li class="nav-wide"><a href="#finds">What it finds</a></li>
+          <li class="nav-wide"><a href="#safety">Safety</a></li>
+          <li class="nav-wide"><a href="#faq">FAQ</a></li>
+          <li class="hdr-dl"><a class="btn btn-sm" href="https://github.com/eneajaho/diskbreakdown/releases/latest/download/DiskBreakdown.dmg">Download</a></li>
+          <li><a class="nav-gh" href="https://github.com/eneajaho/diskbreakdown"><svg width="18" height="18" aria-hidden="true"><use href="#i-github"/></svg><span class="nav-gh-label">GitHub</span></a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="kicker">A free, open-source app for Mac</p>
+          <h1 id="hero-title">Nothing moves until you’ve seen&nbsp;it.</h1>
+          <p class="lede">DiskBreakdown shows where your Mac’s disk space went, says what each thing is and what removing it costs, and moves only what you pick to the Trash.</p>
+          <div class="cta">
+            <a class="btn btn-primary" href="https://github.com/eneajaho/diskbreakdown/releases/latest/download/DiskBreakdown.dmg">
+              <svg width="20" height="20" aria-hidden="true"><use href="#i-download"/></svg>
+              Download for Mac
+            </a>
+            <a class="btn btn-ghost" href="https://github.com/eneajaho/diskbreakdown">
+              <svg width="18" height="18" aria-hidden="true"><use href="#i-github"/></svg>
+              View on GitHub
+            </a>
+          </div>
+          <p class="cta-meta">Version 0.2.0 · Notarized by Apple · macOS 15 or later<br>Free, MIT licence · 4.3 MB DMG · no network requests</p>
+        </div>
+
+        <figure class="sheet-fig" aria-labelledby="sheet-cap">
+          <div class="sheet">
+            <span class="example-tag">Example</span>
+            <p class="sheet-title">Move 9 items to the Trash? It frees <span class="frees"><span class="frees-n"><span class="num">115</span></span>&nbsp;GB</span>.</p>
+            <p class="sheet-sub">Each item is checked again right before it moves. Everything goes to the Trash, so you can put it back until you empty it.</p>
+            <p class="sheet-warn i0">
+              <svg width="16" height="16" aria-hidden="true"><use href="#i-warn"/></svg>
+              <span>1 of them needs a second look (uncommitted work, or reached through a link). Read the notes below before you move them.</span>
+            </p>
+            <div class="sheet-list">
+              <section class="grp" aria-label="Coding-agent worktrees">
+                <div class="grp-head i0">
+                  <p class="grp-title">Coding-agent worktrees <span class="pill pill-review">Review first</span></p>
+                  <p class="grp-detail">Changes that were never committed are lost; commits stay in the main repository.</p>
+                </div>
+                <ul>
+                  <li class="line i0">
+                    <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
+                    <div class="line-main">
+                      <span class="line-name">fix-checkout</span>
+                      <code class="line-path">in ~/<wbr>.codex/<wbr>worktrees/<wbr>7f3a</code>
+                      <span class="line-warn"><svg width="13" height="13" aria-hidden="true"><use href="#i-warn"/></svg>branch fix-checkout · not merged or pushed · 3 uncommitted files</span>
+                    </div>
+                    <span class="line-size">6 GB</span>
+                  </li>
+                </ul>
+              </section>
+              <section class="grp" aria-label="npm cache">
+                <div class="grp-head i1">
+                  <p class="grp-title">npm cache</p>
+                  <p class="grp-detail">npm downloads packages again when a project needs them.</p>
+                </div>
+                <ul>
+                  <li class="line i1">
+                    <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
+                    <div class="line-main"><span class="line-name">content-v2</span><code class="line-path">in ~/<wbr>.npm/<wbr>_cacache</code></div>
+                    <span class="line-size">37 GB</span>
+                  </li>
+                </ul>
+              </section>
+              <section class="grp" aria-label="Yarn cache">
+                <div class="grp-head i2">
+                  <p class="grp-title">Yarn cache</p>
+                  <p class="grp-detail">Downloaded again on the next install.</p>
+                </div>
+                <ul>
+                  <li class="line i2">
+                    <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
+                    <div class="line-main"><span class="line-name">v6</span><code class="line-path">in ~/<wbr>Library/<wbr>Caches/<wbr>Yarn</code></div>
+                    <span class="line-size">26 GB</span>
+                  </li>
+                </ul>
+              </section>
+              <section class="grp" aria-label="Xcode build data">
+                <div class="grp-head i3">
+                  <p class="grp-title">Xcode build data (DerivedData)</p>
+                  <p class="grp-detail">Xcode rebuilds what it needs on the next build; the first build and indexing take longer.</p>
+                </div>
+                <ul>
+                  <li class="line i3">
+                    <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
+                    <div class="line-main"><span class="line-name">Storefront-bgxqzdkwtnaplmfhrcoe</span><code class="line-path">in ~/<wbr>Library/<wbr>Developer/<wbr>Xcode/<wbr>DerivedData</code></div>
+                    <span class="line-size">14 GB</span>
+                  </li>
+                  <li class="line i4">
+                    <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
+                    <div class="line-main"><span class="line-name">Weather-hdyrqoplwkzbnfaxeucs</span><code class="line-path">in ~/<wbr>Library/<wbr>Developer/<wbr>Xcode/<wbr>DerivedData</code></div>
+                    <span class="line-size">9 GB</span>
+                  </li>
+                  <li class="line i5">
+                    <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
+                    <div class="line-main"><span class="line-name">Notes-cfzamvqtyrjdoxbwleghk</span><code class="line-path">in ~/<wbr>Library/<wbr>Developer/<wbr>Xcode/<wbr>DerivedData</code></div>
+                    <span class="line-size">5 GB</span>
+                  </li>
+                </ul>
+              </section>
+              <section class="grp" aria-label="node_modules">
+                <div class="grp-head i6">
+                  <p class="grp-title"><code>node_modules</code> (Node)</p>
+                  <p class="grp-detail">Get it back with <code>npm ci</code> · <code>pnpm install</code> · <code>yarn install</code> · <code>bun install</code>.</p>
+                </div>
+                <ul>
+                  <li class="line i6">
+                    <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
+                    <div class="line-main"><span class="line-name">node_modules</span><code class="line-path">in ~/<wbr>code/<wbr>storefront</code></div>
+                    <span class="line-size">6 GB</span>
+                  </li>
+                  <li class="line i7">
+                    <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
+                    <div class="line-main"><span class="line-name">node_modules</span><code class="line-path">in ~/<wbr>code/<wbr>docs-site</code></div>
+                    <span class="line-size">7 GB<small>frees 3 GB</small></span>
+                  </li>
+                </ul>
+              </section>
+              <section class="grp" aria-label="Simulator caches">
+                <div class="grp-head i8">
+                  <p class="grp-title">Simulator caches</p>
+                  <p class="grp-detail">Rebuilt the next time a simulator boots (the first boot is slower).</p>
+                </div>
+                <ul>
+                  <li class="line i8">
+                    <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
+                    <div class="line-main"><span class="line-name">dyld</span><code class="line-path">in ~/<wbr>Library/<wbr>Developer/<wbr>CoreSimulator/<wbr>Caches</code></div>
+                    <span class="line-size">9 GB</span>
+                  </li>
+                </ul>
+              </section>
+            </div>
+            <div class="sheet-foot">
+              <p>Each item is checked again right before it moves, and everything is written to the removal log.</p>
+              <div class="fake-btns" aria-hidden="true"><span>Cancel</span><span>Move to Trash</span></div>
+            </div>
+          </div>
+          <figcaption id="sheet-cap">An example of the list DiskBreakdown shows before anything moves, rebuilt for this page. The wording is the app’s; the folders and sizes are made up.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="where" id="where" aria-labelledby="where-title">
+      <div class="wrap split where-head">
+        <h2 id="where-title" class="display">“System Data: 300&nbsp;GB” doesn’t help you decide what to delete.</h2>
+        <div class="prose">
+          <p>On a developer’s Mac most of that space sits in caches, build folders, simulators and copies of <code>node_modules</code>. Most of it is safe to remove. Some of it is not.</p>
+          <p>DiskBreakdown measures each location, says what it is, what happens if you remove it and how safe that is. Then it moves what you pick to the Trash. Nothing is deleted for good until you empty the Trash yourself.</p>
+        </div>
+      </div>
+
+      <div class="story" id="example">
+        <div class="stage">
+          <div class="wrap stage-in">
+            <div class="panel">
+              <h3 class="story-h">Where 494&nbsp;GB went on an example&nbsp;Mac</h3>
+
+              <div class="readout">
+                <p class="ro-big">
+                  <span class="ro-val"><span class="ro-num"><span class="ro-static">29</span><span class="ro-count" aria-hidden="true"></span></span>&nbsp;GB</span>
+                  <span class="ro-unit">free</span>
+                  <span class="ro-full"><span class="ro-full-static">94%</span><span class="ro-full-count" aria-hidden="true"></span> full</span>
+                </p>
+                <p class="ro-after">171 GB free, and 65% full, once the green blocks are in the Trash.</p>
+                <div class="bar" aria-hidden="true">
+                  <span class="seg seg-grey"></span><span class="seg seg-else"></span><span class="seg seg-review"></span><span class="seg seg-safe"></span>
+                </div>
+              </div>
+
+              <ul class="chips" aria-label="What the colours mean">
+                <li class="chip chip-safe">Safe to clean <b>142&nbsp;GB</b></li>
+                <li class="chip chip-review">Worth reviewing <b>58&nbsp;GB</b></li>
+                <li class="chip chip-else">Clean up elsewhere <b>19&nbsp;GB</b></li>
+                <li class="chip chip-grey">Your files, apps and macOS <b>246&nbsp;GB</b></li>
+              </ul>
+
+              <ol class="story-steps">
+                <li class="step s1">An example disk: 494 GB, with 29 GB free. Each block’s area is the space it takes.</li>
+                <li class="step s2">Orange is worth reviewing, so it starts unselected. Blue gets cleaned up elsewhere, so it’s only measured.</li>
+                <li class="step s3">Green is safe to clean: caches and build data that rebuild themselves. It comes preselected.</li>
+                <li class="step s4">You see every item with its full path and size first. Then it moves to the Trash.</li>
+                <li class="step s5"><strong>Everything goes to the Trash.</strong> You can put it back until you empty it.</li>
+              </ol>
+            </div>
+
+            <figure class="map" aria-labelledby="map-cap">
+              <figcaption class="map-cap" id="map-cap"><span class="example-tag">Example</span> <span>Not your Mac; yours will differ.</span></figcaption>
+              <ul class="tm" aria-label="Example disk, block by block">
+                <li class="b b-grey t-photos"><span class="b-in"><span class="b-lab"><span class="b-name">Photos, videos and music</span> <span class="b-size">70&nbsp;GB</span></span><span class="vh">, your files, apps and macOS</span></span></li>
+                <li class="b b-grey t-appdata"><span class="b-in"><span class="b-lab"><span class="b-name">App data</span> <span class="b-size">41&nbsp;GB</span></span><span class="vh">, your files, apps and macOS</span></span></li>
+                <li class="b b-grey t-docs"><span class="b-in"><span class="b-lab"><span class="b-name">Documents and Desktop</span> <span class="b-size">38&nbsp;GB</span></span><span class="vh">, your files, apps and macOS</span></span></li>
+                <li class="b b-grey t-apps"><span class="b-in"><span class="b-lab"><span class="b-name">Apps</span> <span class="b-size">33&nbsp;GB</span></span><span class="vh">, your files, apps and macOS</span></span></li>
+                <li class="b b-grey t-devtools"><span class="b-in"><span class="b-lab"><span class="b-name">Developer tools and hidden folders</span> <span class="b-size">34&nbsp;GB</span></span><span class="vh">, your files, apps and macOS</span></span></li>
+                <li class="b b-grey t-macos"><span class="b-in"><span class="b-lab"><span class="b-name">macOS and everything else</span> <span class="b-size">30&nbsp;GB</span></span><span class="vh">, your files, apps and macOS</span></span></li>
+                <li class="b b-review t-downloads"><span class="b-in"><span class="b-lab"><span class="b-name">Downloads</span> <span class="b-size">26&nbsp;GB</span></span><span class="vh">, worth reviewing</span></span></li>
+                <li class="b b-review t-devsupport"><span class="b-in"><span class="b-lab"><span class="b-name">Device support files</span> <span class="b-size">20&nbsp;GB</span></span><span class="vh">, worth reviewing</span></span></li>
+                <li class="b b-review t-backups"><span class="b-in"><span class="b-lab"><span class="b-name">iPhone backups</span> <span class="b-size">12&nbsp;GB</span></span><span class="vh">, worth reviewing</span></span></li>
+                <li class="b b-else t-pnpm"><span class="b-in"><span class="b-lab"><span class="b-name">pnpm store</span> <span class="b-size">17&nbsp;GB</span></span><span class="vh">, clean up elsewhere</span></span></li>
+                <li class="b b-else b-tiny t-trash"><span class="b-in"><span class="vh">Trash 2 GB, clean up elsewhere</span></span></li>
+                <li class="b b-free t-free"><span class="b-in"><span class="b-lab"><span class="b-name">Free</span> <span class="b-size"><span class="free-static">29&nbsp;GB</span><span class="free-count" aria-hidden="true"></span></span></span></span></li>
+                <li class="b b-safe t-npm"><span class="b-in"><span class="b-lab"><span class="b-name">npm cache</span> <span class="b-size">37&nbsp;GB</span><svg class="tick" aria-hidden="true"><use href="#i-tick"/></svg></span><span class="vh">, safe to clean</span></span></li>
+                <li class="b b-safe t-build"><span class="b-in"><span class="b-lab"><span class="b-name">Project build folders</span> <span class="b-size">31&nbsp;GB</span><svg class="tick" aria-hidden="true"><use href="#i-tick"/></svg></span><span class="vh">, safe to clean</span></span></li>
+                <li class="b b-safe t-sim"><span class="b-in"><span class="b-lab"><span class="b-name">Simulator devices</span> <span class="b-size">27&nbsp;GB</span><svg class="tick" aria-hidden="true"><use href="#i-tick"/></svg></span><span class="vh">, safe to clean</span></span></li>
+                <li class="b b-safe t-yarn"><span class="b-in"><span class="b-lab"><span class="b-name">Yarn cache</span> <span class="b-size">26&nbsp;GB</span><svg class="tick" aria-hidden="true"><use href="#i-tick"/></svg></span><span class="vh">, safe to clean</span></span></li>
+                <li class="b b-safe t-other"><span class="b-in"><span class="b-lab"><span class="b-name">Other caches</span> <span class="b-size">21&nbsp;GB</span><svg class="tick" aria-hidden="true"><use href="#i-tick"/></svg></span><span class="vh">, safe to clean</span></span></li>
+              </ul>
+              <p class="trash">
+                <svg class="trash-icon" aria-hidden="true" viewBox="0 0 24 24" width="26" height="26"><path d="M4 7h16M9.5 7V4.5h5V7M6 7l1 13h10l1-13M10 11v5.5M14 11v5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <span class="trash-text"><b>Into the Trash:</b> the 5 green items, 142&nbsp;GB. <span class="nowrap">Put back</span> returns them.</span>
+              </p>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec sec-finds" id="finds" aria-labelledby="finds-title">
+      <div class="wrap">
+        <div class="split split-head">
+          <h2 id="finds-title" class="display">What it finds</h2>
+          <p class="prose-lead">About 45 known locations in six groups, plus the build folders in your projects. Each shows what it is, what removing it does, and the tool’s own cleanup command where it has one.</p>
+        </div>
+
+        <dl class="groups">
+          <div class="g-row">
+            <dt>Xcode and simulators</dt>
+            <dd>DerivedData, simulator devices and caches, device support files, archives and the rest of what Xcode keeps</dd>
+          </div>
+          <div class="g-row">
+            <dt>Package caches</dt>
+            <dd>npm, Yarn, pnpm, Bun, pip/uv/Poetry, Cargo, Go, Gradle, Maven, CocoaPods, SwiftPM, Homebrew, Dart, Deno</dd>
+          </div>
+          <div class="g-row">
+            <dt>App caches and logs</dt>
+            <dd>Including the macOS wallpaper cache</dd>
+          </div>
+          <div class="g-row">
+            <dt>Tools, browsers and AI</dt>
+            <dd>JetBrains, VS Code/Cursor, Playwright/Puppeteer/Cypress, Electron, Ollama, Hugging Face, LM Studio, Android images, coding-agent worktrees</dd>
+          </div>
+          <div class="g-row">
+            <dt>Your files</dt>
+            <dd>Downloads, iPhone backups, Trash</dd>
+          </div>
+          <div class="g-row">
+            <dt>Other apps</dt>
+            <dd>Slack/Discord, Mail, Docker</dd>
+          </div>
+        </dl>
+
+        <div class="deep">
+          <article class="deep-item">
+            <h3>Project build folders</h3>
+            <p>Across your code folders and coding-agent worktrees, about 70 rules, with totals by kind and by last change:</p>
+            <p class="mono-run"><code>node_modules</code> <code>.venv</code> <code>Pods</code> <code>bin/obj</code> <code>target</code> <code>build</code> <code>dist</code> <code>.gradle</code> <code>.dart_tool</code> <code>.terraform</code> <code>Library</code> (Unity) …</p>
+          </article>
+          <article class="deep-item">
+            <h3>What deleting really frees</h3>
+            <p>APFS clones and hard links mean a folder’s size isn’t always what you get back. pnpm’s <code>node_modules</code> share files with pnpm’s store; .NET <code>bin</code> folders with the NuGet cache. DiskBreakdown asks APFS for each file’s private size and shows both numbers.</p>
+          </article>
+          <article class="deep-item">
+            <h3>Coding-agent worktrees</h3>
+            <p>Each shows its branch, its uncommitted files, and whether it’s merged or pushed. A worktree that would lose work is flagged and never preselected.</p>
+          </article>
+        </div>
+
+        <ul class="also">
+          <li><strong>Overview.</strong> How full the disk is, a treemap of what fills it, free space over time and a “Start here” suggestion.</li>
+          <li><strong>Large files</strong> with charts by age and kind, and a <strong>folder browser</strong> with size bars.</li>
+          <li><strong>Duplicates.</strong> Files with identical contents; one copy of each group always stays.</li>
+          <li><strong>App uninstaller.</strong> Removes an app and what it left in <code>~/Library</code>, matched only by its exact bundle identifier or exact name.</li>
+          <li><strong>Quick Clean</strong> (<kbd>⇧⌘K</kbd>) reviews every “safe to remove” location in one sheet. <strong>Put back</strong> returns the last clean-up from the Trash.</li>
+          <li><strong>Menu bar item.</strong> Free space at a glance, and an alert when less than 10% is free, at most once a day.</li>
+          <li><strong>Fast on repeat.</strong> Repeat scans only re-measure what changed (FSEvents). A repeat scan of a full developer Mac takes a few seconds.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="sec sec-safety" id="safety" aria-labelledby="safety-title">
+      <div class="wrap">
+        <div class="split split-head">
+          <h2 id="safety-title" class="display">How it keeps you safe</h2>
+          <p class="prose-lead">DiskBreakdown doesn’t delete anything itself. It moves items to the Trash, and you can put them back until you empty it. <span class="quiet">The one exception: <code>xcrun simctl delete unavailable</code>, which removes simulators Xcode no longer uses.</span></p>
+        </div>
+
+        <ul class="levels">
+          <li class="level level-safe">
+            <h3>Safe to remove</h3>
+            <p class="level-what">Caches and build data</p>
+            <p>Rebuilt by the app or tool that made them. Preselected.</p>
+          </li>
+          <li class="level level-review">
+            <h3>Review first</h3>
+            <p class="level-what">Your files, archives, backups</p>
+            <p>Yours, or costly to get back. They start unselected.</p>
+          </li>
+          <li class="level level-else">
+            <h3>Clean up elsewhere</h3>
+            <p class="level-what">The Trash, Docker</p>
+            <p>Owned by another app. Only measured, with where to clean them.</p>
+          </li>
+        </ul>
+
+        <div class="rules">
+          <article class="rule">
+            <h3>You see every item before it moves</h3>
+            <p>Each “Move to Trash” lists everything with its full path, size and what removing it frees. Anything that needs a second look is flagged at the top. It moves exactly what the list showed.</p>
+          </article>
+          <article class="rule">
+            <h3>Protected folders are refused as a whole</h3>
+            <p class="mono-run"><code>~</code> <code>Desktop</code> <code>Documents</code> <code>Downloads</code> <code>Library</code> <code>iCloud Drive</code> <code>Keychains</code> <code>Mail</code> <code>Messages</code> <code>Photos libraries</code> <code>.ssh</code> <code>.aws</code> <code>.kube</code> <code>.git</code></p>
+            <p>And other cloud folders, installed tools and iPhone backup contents.</p>
+          </article>
+          <article class="rule">
+            <h3>Build folders are git-aware</h3>
+            <p>A build folder counts only when its project file sits next to it. Anything git tracks is never listed. Generic names (<code>build</code>, <code>dist</code>, <code>bin</code>) are “safe” only when git ignores them; when git can’t answer, the folder is “review first”. Everything is checked again right before it moves.</p>
+          </article>
+          <article class="rule">
+            <h3>A removal log you can read</h3>
+            <p>Everything moved, skipped or put back, with the reason, in <code>~/Library/Logs/DiskBreakdown/removals.log</code>. Window → Removal Log (<kbd>⌥⌘L</kbd>). Only you can read the file.</p>
+          </article>
+        </div>
+
+        <p class="trust">No network requests. No third-party code. Signed with a Developer ID and notarized by Apple. On a Mac without Xcode it never opens Apple’s developer-tools installer.</p>
+      </div>
+    </section>
+
+    <section class="sec sec-shot" id="app" aria-labelledby="app-title">
+      <div class="wrap">
+        <div class="split split-head">
+          <h2 id="app-title" class="display">The real app</h2>
+          <p class="prose-lead">The overview with a treemap of the whole disk, and the list it shows before anything moves.</p>
+        </div>
+        <figure class="shot">
+          <picture>
+            <source media="(prefers-color-scheme: dark)" type="image/webp" srcset="/assets/screenshot-dark-960.webp 960w, /assets/screenshot-dark-1600.webp 1600w" sizes="(min-width: 1280px) 1184px, calc(100vw - 40px)">
+            <source type="image/webp" srcset="/assets/screenshot-light-960.webp 960w, /assets/screenshot-light-1600.webp 1600w" sizes="(min-width: 1280px) 1184px, calc(100vw - 40px)">
+            <img src="/assets/screenshot-light-1600.webp" width="1600" height="1000" loading="lazy" decoding="async" alt="DiskBreakdown’s overview: Macintosh HD at 94% full with 29 GB free, a bar split into your files, clean up elsewhere, worth reviewing and safe to clean, and a treemap of the whole disk. In front, the sheet “Move 9 items to the Trash? It frees 115 GB.” lists the npm cache and the Yarn cache with their paths and sizes.">
+          </picture>
+          <figcaption>The app’s own windows, captured from its sample data (none of anyone’s real folders).</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="sec sec-install" id="install" aria-labelledby="install-title">
+      <div class="wrap">
+        <div class="split split-head">
+          <h2 id="install-title" class="display">Install</h2>
+          <p class="prose-lead">Signed with a Developer ID and notarized by Apple, so it opens without warnings. Needs macOS 15 or later.</p>
+        </div>
+        <ol class="steps">
+          <li>
+            <h3>Download the DMG</h3>
+            <p>Version 0.2.0, about 4.3 MB. The link always points to the newest release.</p>
+            <a class="btn btn-primary" href="https://github.com/eneajaho/diskbreakdown/releases/latest/download/DiskBreakdown.dmg">
+              <svg width="20" height="20" aria-hidden="true"><use href="#i-download"/></svg>
+              Download for Mac
+            </a>
+          </li>
+          <li>
+            <h3>Drag it to Applications</h3>
+            <p>Open the DMG and drag DiskBreakdown into the Applications folder.</p>
+          </li>
+          <li>
+            <h3>Open it</h3>
+            <p>For Mail and backups, turn it on in System Settings → Privacy &amp; Security → Full Disk Access. The app explains how.</p>
+          </li>
+        </ol>
+        <div class="source">
+          <p>Or build it yourself (Xcode 26 or later and XcodeGen):</p>
+          <pre><code>git clone https://github.com/eneajaho/diskbreakdown.git
+cd diskbreakdown
+xcodegen generate
+open DiskBreakdown.xcodeproj</code></pre>
+          <p class="quiet">Release notes and older versions are on the <a href="https://github.com/eneajaho/diskbreakdown/releases">releases page</a>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec sec-faq" id="faq" aria-labelledby="faq-title">
+      <div class="wrap split">
+        <h2 id="faq-title" class="display">Questions</h2>
+        <div class="faq">
+          <details>
+            <summary>Is it safe?</summary>
+            <p>It moves items to the Trash; nothing is deleted for good until you empty the Trash yourself. Before anything moves you see the full list with paths and sizes. Protected folders are refused as a whole, each item is checked again right before it moves, and everything moved, skipped or put back goes into the removal log. The one exception to the Trash is <code>xcrun simctl delete unavailable</code>, which removes simulators Xcode no longer uses.</p>
+          </details>
+          <details>
+            <summary>What does “safe” mean here?</summary>
+            <p>Safe means caches and build data that the tool that made them rebuilds by itself: npm downloads packages again, Xcode rebuilds DerivedData. Those are preselected. It doesn’t mean free: the next install or build takes longer. Your own files, archives and backups are “Review first” and start unselected. Things another app owns, like the Trash and Docker, are only measured.</p>
+          </details>
+          <details>
+            <summary>Why isn’t it in the Mac App Store?</summary>
+            <p>Because it isn’t sandboxed: it has to measure folders across your home folder. It’s distributed as a DMG instead, signed with a Developer ID and notarized by Apple, and the source is on GitHub.</p>
+          </details>
+          <details>
+            <summary>Why would it need Full Disk Access?</summary>
+            <p>Some folders, like Mail and backups, are protected by macOS and need Full Disk Access to be measured. The app explains how to grant it: System Settings → Privacy &amp; Security → Full Disk Access.</p>
+          </details>
+          <details>
+            <summary>Does it send anything anywhere?</summary>
+            <p>No. DiskBreakdown makes no network requests and has no third-party code. The removal log stays on your Mac and only you can read it. This website sets no cookies and loads nothing from other servers; the <a href="/privacy/">privacy page</a> has the details.</p>
+          </details>
+          <details>
+            <summary>What does it cost?</summary>
+            <p>Nothing. It’s free and open source under the MIT licence. Found a bug? <a href="https://github.com/eneajaho/diskbreakdown/issues">Open an issue</a>. If it offered to remove something it shouldn’t have, please report it privately as described in <a href="https://github.com/eneajaho/diskbreakdown/security/policy">the security policy</a>.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="ftr">
+    <div class="wrap ftr-in">
+      <div class="ftr-brand">
+        <img src="/assets/icon-256.webp" width="40" height="40" alt="" loading="lazy">
+        <div>
+          <p class="ftr-name">DiskBreakdown</p>
+          <p>See where your Mac’s disk space went, and get it back safely.</p>
+        </div>
+      </div>
+      <nav aria-label="Footer">
+        <ul class="ftr-links">
+          <li><a href="https://github.com/eneajaho/diskbreakdown/releases/latest/download/DiskBreakdown.dmg">Download</a></li>
+          <li><a href="https://github.com/eneajaho/diskbreakdown">GitHub</a></li>
+          <li><a href="https://github.com/eneajaho/diskbreakdown/releases">Releases</a></li>
+          <li><a href="https://github.com/eneajaho/diskbreakdown/issues">Issues</a></li>
+          <li><a href="https://github.com/eneajaho/diskbreakdown/security/policy">Security</a></li>
+          <li><a href="/privacy/">Privacy</a></li>
+        </ul>
+      </nav>
+      <p class="ftr-legal">© 2026 Enea Jahollari · MIT licence. Apple, Mac and macOS are trademarks of Apple Inc., registered in the U.S. and other countries and regions.</p>
+    </div>
+  </footer>
+</body>
+</html>

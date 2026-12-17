@@ -1,0 +1,20 @@
+# Cloudflare Pages response headers.
+# The site has no scripts, no inline styles or style attributes, no fonts, no frames and no forms,
+# and loads nothing from other origins, so the CSP allows only this origin's stylesheet and images.
+/*
+  Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: accelerometer=(), autoplay=(), bluetooth=(), browsing-topics=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), serial=(), usb=(), xr-spatial-tracking=()
+  Cross-Origin-Opener-Policy: same-origin
+  Strict-Transport-Security: max-age=31536000
+
+# HTML (Pages' default) and the stylesheet are not fingerprinted: always revalidate, so a page never runs old styles.
+/style.css
+  Cache-Control: public, max-age=0, must-revalidate
+
+# Images and icons: cached for a week. Give a changed file a new name to bust it sooner.
+/assets/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
