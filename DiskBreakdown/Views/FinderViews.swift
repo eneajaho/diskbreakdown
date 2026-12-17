@@ -67,7 +67,7 @@ struct ProjectCharts: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             MagnitudeBars(title: "By last change", rows: AgeBucket.allCases.map { bucket in
-                let folders = model.projectJunk.filter { AgeBucket.of($0.item.modified) == bucket }
+                let folders = model.projectJunk.filter { AgeBucket.of($0.item.lastChanged) == bucket }
                 return .init(id: bucket.rawValue, label: bucket.rawValue, bytes: folders.reduce(0) { $0 + $1.item.bytes },
                              count: folders.count, frees: folders.reduce(0) { $0 + $1.item.frees })
             }, unit: "folder")
