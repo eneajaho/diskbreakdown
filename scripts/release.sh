@@ -4,6 +4,7 @@
 #   bash scripts/release.sh          # archive -> Developer ID export -> notarize + staple the app -> DMG -> notarize + staple the DMG -> check
 #   SKIP_NOTARIZE=1 bash scripts/release.sh   # everything except Apple's check (the DMG will warn on other Macs)
 #   ALLOW_DIRTY=1 bash scripts/release.sh     # build even with uncommitted changes (never for a published release)
+#   SKIP_LAYOUT_AUDIT=1 bash scripts/release.sh   # skip scripts/layout-audit.sh (pages that grow the window past the screen)
 #
 # One-time setup (only the account holder can do these):
 #   0. Copy Config/Local.xcconfig.example to Config/Local.xcconfig and set your team ID and bundle ID prefix.
@@ -24,6 +25,12 @@ if [[ -n "$(git status --porcelain --untracked-files=normal)" && "${ALLOW_DIRTY:
   exit 2
 fi
 COMMIT="$(git rev-parse HEAD)"
+
+# A page that asks for more room than the window has grows it past the screen (three times in 0.2.x): check first.
+if [[ "${SKIP_LAYOUT_AUDIT:-0}" != "1" ]]; then
+  echo "== layout audit"
+  bash scripts/layout-audit.sh
+fi
 echo "== building from commit $COMMIT$([[ -n "$(git status --porcelain)" ]] && echo " (with uncommitted changes)")"
 
 TEAM_ID="$(sed -nE 's/^DEVELOPMENT_TEAM *= *([A-Z0-9]{10}).*/\1/p' Config/Local.xcconfig 2>/dev/null | head -1)"

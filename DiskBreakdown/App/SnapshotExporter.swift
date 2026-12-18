@@ -149,6 +149,124 @@ enum SnapshotExporter {
             }
         }
         try? lines.joined(separator: "\n").appending("\n").write(to: folder.appending(path: "layout.txt"), atomically: true, encoding: .utf8)
+        await auditLayouts(model: model, window: window, into: folder)
+    }
+
+    /// Every page in the smallest window, and every sheet and extra window measured on its own: the sizes SwiftUI
+    /// asks for at a zero proposal. A page taller or wider than the smallest detail column, or a sheet taller than a
+    /// laptop screen, is the bug where the window grows past the screen and the top can't be scrolled to.
+    /// Lines that need a look start with "!!"; the report is audit.txt.
+    private static func auditLayouts(model: AppModel, window: NSWindow, into folder: URL) async {
+        let smallest = NSSize(width: 900, height: 600)
+        // The detail column beside a 280 pt sidebar, under the toolbar.
+        let detail = CGSize(width: smallest.width - 280, height: smallest.height - 52)
+        var lines = ["detail column at the smallest window: \(Int(detail.width))×\(Int(detail.height))"]
+        func measure(_ view: some View) -> (zero: CGSize, atWidth: (CGFloat) -> CGSize) {
+            let host = NSHostingController(rootView: view.environment(model).tint(Palette.accentFill))
+            return (host.sizeThatFits(in: .zero), { host.sizeThatFits(in: CGSize(width: $0, height: 0)) })
+        }
+        func text(_ s: CGSize) -> String { "\(Int(s.width))×\(Int(s.height))" }
+
+        var pages: [(String, SidebarItem, AnyView)] = [
+            ("overview", .overview, AnyView(OverviewView(select: { _ in }))),
+            ("large-files", .largeFiles, AnyView(LargeFilesView())),
+            ("projects", .projects, AnyView(ProjectJunkView())),
+            ("explorer", .explorer, AnyView(ExplorerView(root: model.home))),
+            ("duplicates", .duplicates, AnyView(DuplicatesView())),
+            ("uninstaller", .uninstaller, AnyView(UninstallerView())),
+        ]
+        pages += model.targets.map { ("target \($0.id)", .target($0.id), AnyView(TargetDetailView(target: $0))) }
+        for (name, page, view) in pages {
+            let m = measure(view)
+            // A page in a ScrollView or List reports a small minimum; one that doesn't fit the column is clipped now
+            // (the detail column caps it), which hides its top or its controls.
+            let bad = m.zero.width > detail.width || m.zero.height > detail.height
+            model.snapshotPage = page
+            window.setContentSize(smallest)
+            try? await Task.sleep(for: .seconds(0.8))
+            lines.append("\(bad ? "!! " : "")page \(name): min \(text(m.zero)), at \(Int(detail.width)) wide \(text(m.atWidth(detail.width))) · window: \(layoutReport(window))")
+        }
+        model.snapshotPage = nil
+
+        // Every category page in each state it can be in, and the notices other pages show only sometimes.
+        let saved = model.states
+        let longText = String(repeating: "A long notice that keeps going so it wraps over several lines. ", count: 6)
+        let targetStates: [(String, TargetState)] = [
+            ("measuring", TargetState(isScanning: true, exists: true)),
+            ("missing", TargetState(exists: false)),
+            ("unreadable", TargetState(exists: true, unreadable: true)),
+            ("empty", TargetState(exists: true)),
+            ("partial", TargetState(total: 1, items: saved.values.first { !$0.items.isEmpty }?.items ?? [], exists: true,
+                                    unreadable: true, partial: true)),
+        ]
+        for (stateName, state) in targetStates {
+            for target in model.targets {
+                model.states[target.id] = state
+                let m = measure(TargetDetailView(target: target))
+                let bad = m.zero.width > detail.width || m.zero.height > detail.height
+                if bad || target.id == model.targets.first?.id {
+                    lines.append("\(bad ? "!! " : "")page target \(target.id), \(stateName): min \(text(m.zero)), at \(Int(detail.width)) wide \(text(m.atWidth(detail.width)))")
+                }
+            }
+            model.states = saved
+        }
+        // The same state in the real window, smallest size: what a Mac without Full Disk Access shows.
+        if let target = model.targets.first(where: { $0.id == "ios-backups" }) ?? model.targets.first {
+            model.states[target.id] = TargetState(exists: true, unreadable: true)
+            model.snapshotPage = .target(target.id)
+            window.setContentSize(smallest)
+            try? await Task.sleep(for: .seconds(1.2))
+            save(window, to: folder.appending(path: "unreadable-900x600.png"))
+            lines.append("window, \(target.id) unreadable: \(layoutReport(window))")
+            model.snapshotPage = nil
+            model.states = saved
+        }
+        model.fullDiskAccessLikelyMissing = true
+        model.snapshotPage = .overview
+        window.setContentSize(smallest)
+        try? await Task.sleep(for: .seconds(1.2))
+        for _ in 0..<3 {
+            scrollDetailListToEnd(window)
+            try? await Task.sleep(for: .seconds(0.4))
+        }
+        save(window, to: folder.appending(path: "overview-note-900x600.png"))
+        model.snapshotPage = nil
+        model.fullDiskAccessLikelyMissing = false
+        let notices: [(String, AnyView, () -> Void, () -> Void)] = [
+            ("overview, Full Disk Access note", AnyView(OverviewView(select: { _ in })),
+             { model.fullDiskAccessLikelyMissing = true }, { model.fullDiskAccessLikelyMissing = false }),
+            ("uninstaller, hint", AnyView(UninstallerView()),
+             { model.uninstaller.hint = longText }, { model.uninstaller.hint = nil }),
+            ("duplicates, hint", AnyView(DuplicatesView()),
+             { model.duplicates.hint = longText }, { model.duplicates.hint = nil }),
+            ("whole window, status message", AnyView(ContentView()),
+             { model.lastMessage = longText }, { model.lastMessage = nil }),
+        ]
+        for (name, view, show, hide) in notices {
+            show()
+            let m = measure(view)
+            let bad = name.hasPrefix("whole") ? m.zero.height > smallest.height : (m.zero.width > detail.width || m.zero.height > detail.height)
+            lines.append("\(bad ? "!! " : "")\(name): min \(text(m.zero)), at \(Int(detail.width)) wide \(text(m.atWidth(detail.width)))")
+            hide()
+        }
+
+        let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 1440, height: 870)
+        let extras: [(String, AnyView, CGFloat)] = [
+            ("sheet Quick Clean", AnyView(QuickCleanSheet()), 560),
+            ("sheet confirm (Quick Clean plan)", AnyView(TrashConfirmSheet(request: model.trashRequest(quickClean: model.quickCleanPlan) {})), 640),
+            ("window Removal Log", AnyView(RemovalLogView()), 620),
+            ("menu bar panel", AnyView(MenuBarView(alert: LowSpaceAlert(check: { nil }))), 280),
+        ] + model.targets.prefix(40).map { target in
+            ("sheet confirm (\(target.id))", AnyView(TrashConfirmSheet(request: model.trashRequest(for: target))), 640)
+        }
+        // A 13-inch MacBook Air's usable height, so a sheet that fits here fits on any Mac.
+        let limit = min(screen.height, 800)
+        for (name, view, width) in extras {
+            let m = measure(view)
+            let bad = m.zero.height > limit || m.zero.width > width + 1
+            lines.append("\(bad ? "!! " : "")\(name): min \(text(m.zero)), at \(Int(width)) wide \(text(m.atWidth(width)))")
+        }
+        try? lines.joined(separator: "\n").appending("\n").write(to: folder.appending(path: "audit.txt"), atomically: true, encoding: .utf8)
     }
 
     /// The smallest size the page's view accepts (SwiftUI's answer to a zero proposal), and its height at the
