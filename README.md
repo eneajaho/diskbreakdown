@@ -2,6 +2,8 @@
 
 > See where your Mac's disk space went, and get it back safely.
 
+**Website:** [diskbreakdown.com](https://diskbreakdown.com) · **Download:** [DiskBreakdown.dmg](https://diskbreakdown.com/download)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/readme-dark.png">
   <img alt="DiskBreakdown's overview with a treemap of the whole disk, and the confirmation sheet that lists every item before it moves to the Trash" src="docs/readme-light.png">
@@ -15,7 +17,7 @@ It's a native SwiftUI app with no third-party code. It makes no network requests
 
 ## Get it
 
-- **Download:** the notarized DMG is on the [Releases](../../releases) page. Open it, drag DiskBreakdown to Applications and open it.
+- **Download:** get the notarized DMG from [diskbreakdown.com](https://diskbreakdown.com) or the [Releases](../../releases) page. Open it, drag DiskBreakdown to Applications and open it.
 - **Build it yourself:** see [Build from source](#build-from-source).
 
 DiskBreakdown needs macOS 15 or later.
