@@ -159,6 +159,11 @@ final class AppModel {
     var safeTotal: Int64 { reclaimable(.safe) }
     var reviewTotal: Int64 { reclaimable(.review) }
 
+    /// Disk space per safety level for the overview's bar, legend and review tile (see `CleanupTarget.space`).
+    func space(_ safety: Safety) -> Int64 {
+        CleanupTarget.space(safety, in: targets, frees: { state($0.id).frees }, total: { state($0.id).total })
+    }
+
     private func reclaimable(_ safety: Safety) -> Int64 {
         CleanupTarget.reclaimable(safety, in: targets) { state($0.id).frees }
     }

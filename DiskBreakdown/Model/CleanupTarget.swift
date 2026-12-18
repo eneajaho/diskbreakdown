@@ -93,6 +93,16 @@ struct CleanupTarget: Identifiable, Sendable, Equatable {
         targets.filter { $0.countsAsReclaimable && $0.safety == safety }.reduce(0) { $0 + frees($1) }
     }
 
+    /// The disk space one safety level takes up, as the overview's bar and the treemap show it: what goes to the
+    /// Trash counts what it frees, and a place cleaned by a fixed command (Simulator devices) counts its whole
+    /// measured size, so it shows in its own colour instead of under "Your files, apps and macOS".
+    static func space(_ safety: Safety, in targets: [CleanupTarget], frees: (CleanupTarget) -> Int64,
+                      total: (CleanupTarget) -> Int64) -> Int64 {
+        guard safety != .manual else { return targets.filter { $0.safety == .manual }.reduce(0) { $0 + total($1) } }
+        return reclaimable(safety, in: targets, frees: frees)
+            + targets.filter { $0.safety == safety && !$0.countsAsReclaimable }.reduce(0) { $0 + total($1) }
+    }
+
     func roots(home: URL) -> [URL] {
         relativePaths.flatMap { path -> [URL] in
             if path.hasPrefix(Self.userCachePrefix) {

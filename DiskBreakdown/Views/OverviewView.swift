@@ -85,14 +85,15 @@ struct DiskHeroCard: View {
     }
 
     private var segments: [SafetyBar.Segment] {
-        let elsewhere = model.targets.filter { $0.safety == .manual }.reduce(0) { $0 + model.state($1.id).total }
-        let other = max(0, volume.used - model.safeTotal - model.reviewTotal - elsewhere)
+        // The same measure as the treemap, so "Your files, apps and macOS" agrees between the two.
+        let safe = model.space(.safe), review = model.space(.review), elsewhere = model.space(.manual)
+        let other = max(0, volume.used - safe - review - elsewhere)
         return [
             .init(id: "other", title: model.isScanningAll ? "\(DiskTreemap.otherTitle), not measured yet" : DiskTreemap.otherTitle,
                   bytes: other, color: Palette.otherBar),
             .init(id: "elsewhere", title: "Clean up elsewhere", bytes: elsewhere, color: Palette.elsewhereBar),
-            .init(id: "review", title: "Worth reviewing", bytes: model.reviewTotal, color: Palette.reviewBar),
-            .init(id: "safe", title: "Safe to clean", bytes: model.safeTotal, color: Palette.safeBar),
+            .init(id: "review", title: "Worth reviewing", bytes: review, color: Palette.reviewBar),
+            .init(id: "safe", title: "Safe to clean", bytes: safe, color: Palette.safeBar),
             .init(id: "free", title: "Free", bytes: volume.available, color: Palette.track),
         ]
     }
@@ -257,7 +258,7 @@ struct KPIRow: View {
                 TargetMeter(value: Double(model.safeTotal), target: nil,
                             max: Double(max(model.safeTotal + model.reviewTotal, 1)), color: Palette.safeBar)
             }
-            KPITile(title: "Worth reviewing", value: ByteFormat.string(model.reviewTotal),
+            KPITile(title: "Worth reviewing", value: ByteFormat.string(model.space(.review)),
                     context: bold("Your files, archives and backups: ", "you decide")) {
                 ReviewDots(sizes: reviewSizes)
             }
@@ -269,7 +270,7 @@ struct KPIRow: View {
     }
 
     private var reviewSizes: [Int64] {
-        model.targets.filter { $0.safety == .review && $0.countsAsReclaimable }.map { model.state($0.id).total }
+        model.targets.filter { $0.safety == .review }.map { model.state($0.id).total }
             .filter { $0 > 0 }.sorted(by: >)
     }
 

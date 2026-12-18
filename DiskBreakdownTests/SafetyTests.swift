@@ -590,6 +590,25 @@ struct CatalogTests {
         #expect(CleanupTarget.reclaimable(.manual, in: catalog, frees: everyGigabyte) == 0)
     }
 
+    /// The overview's bar counts a command-cleaned place (Simulator devices) in its own colour, the way the treemap
+    /// draws it, instead of under "Your files, apps and macOS"; what can be freed still leaves it out.
+    @Test func theBarShowsCommandPlacesInTheirOwnColour() {
+        let catalog = CleanupTarget.catalog
+        let simulators = 27_000_000_000 as Int64
+        let total: (CleanupTarget) -> Int64 = { $0.id == "simulator-unavailable" ? simulators : 1_000_000_000 }
+        let frees: (CleanupTarget) -> Int64 = { _ in 1_000_000_000 }
+        let review = CleanupTarget.space(.review, in: catalog, frees: frees, total: total)
+        #expect(review == CleanupTarget.reclaimable(.review, in: catalog, frees: frees) + simulators)
+        #expect(CleanupTarget.space(.safe, in: catalog, frees: frees, total: total)
+                == CleanupTarget.reclaimable(.safe, in: catalog, frees: frees))
+        let manual = Int64(catalog.filter { $0.safety == .manual }.count) * 1_000_000_000
+        #expect(CleanupTarget.space(.manual, in: catalog, frees: frees, total: total) == manual)
+        // Every measured byte lands in exactly one colour when nothing is shared with copies elsewhere.
+        let all = catalog.reduce(0) { $0 + total($1) }
+        let colours = [Safety.safe, .review, .manual].reduce(0) { $0 + CleanupTarget.space($1, in: catalog, frees: total, total: total) }
+        #expect(colours == all)
+    }
+
     @Test func aCommandSaysWhatItFreed() {
         let ok = CommandRunner.Result(status: 0, output: "")
         #expect(CommandRunner.summary(.deleteUnavailableSimulators, result: ok, freed: 2_000_000_000).hasPrefix("Done. Removed "))
