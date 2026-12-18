@@ -626,7 +626,9 @@ struct FullDiskAccessNote: View {
                 Text("Some folders could not be read").font(.headline)
                 Text("macOS protects Mail, Messages, backups and a few other folders. To measure them, add DiskBreakdown in System Settings → Privacy & Security → Full Disk Access, then scan again. DiskBreakdown only reads sizes; it never opens your files.")
                     .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    // No vertical fixedSize: on a category page this note sits outside a scroll view, and it made
+                    // the page ask for ~3,100 pt (measured at zero width), growing the window past the screen.
+                    .layoutPriority(1)
                 Button("Open Full Disk Access settings") { model.openFullDiskAccessSettings() }
             }
         }
