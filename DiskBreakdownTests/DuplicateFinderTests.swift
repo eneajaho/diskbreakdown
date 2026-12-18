@@ -145,6 +145,117 @@ struct DuplicateFinderTests {
     }
 }
 
+private func copy(_ path: String, bytes: Int64, privateBytes: Int64? = nil, inRepository: Bool = false) -> DuplicateFile {
+    DuplicateFile(path: path, bytes: bytes, modified: Date(timeIntervalSince1970: 0), device: 1, inode: 1,
+                  privateBytes: privateBytes ?? bytes, removable: true, inRepository: inRepository)
+}
+
+@Suite("Duplicates worth removing")
+struct DuplicatesWorthRemovingTests {
+    /// Build output is never compared: bin and obj beside a .csproj (the same file in Debug and Release, as .NET
+    /// copies native libraries), target beside Cargo.toml.
+    @Test func buildOutputOfProjectsIsNotSearched() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let content = random(200_000)
+        try write(box, "dev/api/Api.csproj", Data("<Project />".utf8))
+        try write(box, "dev/api/bin/Debug/net10.0/runtimes/win-x64/native/libSkiaSharp.pdb", content)
+        try write(box, "dev/api/bin/Release/net10.0/runtimes/win-x64/native/libSkiaSharp.pdb", content)
+        try write(box, "dev/api/obj/project.assets.json", Data("{}".utf8))
+        try write(box, "dev/api/obj/Debug/net10.0/libSkiaSharp.pdb", content)
+        try write(box, "dev/engine/Cargo.toml", Data("[package]".utf8))
+        try write(box, "dev/engine/target/CACHEDIR.TAG", Data("Signature: 8a477f597d28d172789f06886806bc55\n".utf8))
+        try write(box, "dev/engine/target/debug/libSkiaSharp.pdb", content)
+        #expect(DuplicateFinder.find(in: box.home, minimumBytes: 1).isEmpty)
+
+        // Copies outside the build folders are still found, and only they are listed.
+        try write(box, "Documents/libSkiaSharp.pdb", content)
+        try write(box, "dev/api/vendor-docs/libSkiaSharp.pdb", content)
+        let groups = DuplicateFinder.find(in: box.home, minimumBytes: 1)
+        #expect(groups.count == 1)
+        #expect(Set(groups.first?.files.map { DisplayPathForTests.relative($0.path, box) } ?? [])
+            == ["Documents/libSkiaSharp.pdb", "dev/api/vendor-docs/libSkiaSharp.pdb"])
+    }
+
+    /// A folder only named like a build folder, with no project beside it, is an ordinary folder.
+    @Test func aBuildFolderWithoutAProjectIsSearched() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let content = random(200_000)
+        try write(box, "Pictures/build/photo.jpg", content)
+        try write(box, "Pictures/photo.jpg", content)
+        try write(box, "Documents/bin/Debug/photo.jpg", content)
+        try write(box, "Documents/dist/photo.jpg", content)
+        let groups = DuplicateFinder.find(in: box.home, minimumBytes: 1)
+        #expect(groups.count == 1)
+        #expect(Set(groups.first?.files.map { DisplayPathForTests.relative($0.path, box) } ?? [])
+            == ["Pictures/build/photo.jpg", "Pictures/photo.jpg", "Documents/bin/Debug/photo.jpg", "Documents/dist/photo.jpg"])
+    }
+
+    /// Clones of one file (they share their blocks) and copies that all sit in a repository (none is ticked) free
+    /// almost nothing: they go to the closed section. A real copy elsewhere is listed.
+    @Test func clonesAndRepositoryCopiesAreNotWorthRemoving() throws {
+        let box = try Sandbox(); defer { box.remove() }
+        let original = try write(box, "Movies/rehearsal.mov", random(2_000_000))
+        try FileManager.default.createDirectory(at: box.home.appending(path: "Desktop"), withIntermediateDirectories: true)
+        #expect(clonefile(original.path, box.home.appending(path: "Desktop/rehearsal copy.mov").path, 0) == 0)
+        try FileManager.default.createDirectory(at: box.home.appending(path: "dev/site/.git"), withIntermediateDirectories: true)
+        let video = random(2_000_000)
+        try write(box, "dev/site/public/hero.mp4", video)
+        try write(box, "dev/site/static/hero.mp4", video)
+        let photos = random(2_000_000)
+        try write(box, "Pictures/trip.zip", photos)
+        try write(box, "Downloads/trip.zip", photos)
+
+        let groups = DuplicateFinder.find(in: box.home, minimumBytes: 1)
+        #expect(groups.count == 3)
+        let (worth, notWorth) = DuplicateGroup.split(groups, keep: .shortestPath)
+        #expect(worth.map { $0.files[0].name } == ["trip.zip"])
+        #expect(Set(notWorth.map { $0.files[0].name }) == ["rehearsal.mov", "hero.mp4"])
+        #expect(notWorth.allSatisfy { !$0.isWorthRemoving(.shortestPath) })
+        for rule in DuplicateGroup.KeepRule.allCases {
+            #expect(DuplicateGroup.split(groups, keep: rule).worth.count == 1, "\(rule)")
+        }
+    }
+
+    /// Listed groups come most space given back first. The line is 1 MB and a tenth of one copy: a clone that
+    /// changed a little (1 MB of its own in a 100 MB file) still frees almost nothing.
+    @Test func worthGroupsAreSortedBySpaceFreed() {
+        let mb: Int64 = 1_000_000
+        let small = DuplicateGroup(id: "small", bytes: 5 * mb, files: [copy("/u/a/s.bin", bytes: 5 * mb), copy("/u/b/s.bin", bytes: 5 * mb)])
+        let big = DuplicateGroup(id: "big", bytes: 20 * mb, files: [copy("/u/a/b.bin", bytes: 20 * mb), copy("/u/b/b.bin", bytes: 20 * mb),
+                                                                    copy("/u/c/b.bin", bytes: 20 * mb)])
+        let large = DuplicateGroup(id: "large", bytes: 30 * mb, files: [copy("/u/a/l.bin", bytes: 30 * mb), copy("/u/b/l.bin", bytes: 30 * mb)])
+        let clone = DuplicateGroup(id: "clone", bytes: 100 * mb, files: [copy("/u/a/c.bin", bytes: 100 * mb, privateBytes: mb),
+                                                                         copy("/u/b/c.bin", bytes: 100 * mb, privateBytes: mb)])
+        let tiny = DuplicateGroup(id: "tiny", bytes: 600_000, files: [copy("/u/a/t.bin", bytes: 600_000), copy("/u/b/t.bin", bytes: 600_000)])
+        let (worth, notWorth) = DuplicateGroup.split([small, clone, large, tiny, big], keep: .shortestPath)
+        #expect(worth.map(\.id) == ["big", "large", "small"])
+        #expect(notWorth.map(\.id) == ["clone", "tiny"])
+    }
+
+    /// One copy in a repository and one outside: the repository's copy is kept, so the other is ticked and the group
+    /// frees real space instead of landing among the ones not worth removing.
+    @Test func theCopyInARepositoryIsKeptWhenAnotherIsOutside() {
+        let mb: Int64 = 1_000_000
+        let group = DuplicateGroup(id: "x", bytes: 30 * mb, files: [
+            copy("/u/Downloads/a.zip", bytes: 30 * mb),
+            copy("/u/dev/site/assets/a.zip", bytes: 30 * mb, inRepository: true),
+        ])
+        for rule in DuplicateGroup.KeepRule.allCases {
+            #expect(group.keeper(rule).path == "/u/dev/site/assets/a.zip", "\(rule)")
+            #expect(group.defaultSelection(rule) == ["/u/Downloads/a.zip"], "\(rule)")
+            #expect(group.isWorthRemoving(rule), "\(rule)")
+        }
+    }
+}
+
+private enum DisplayPathForTests {
+    static func relative(_ path: String, _ box: Sandbox) -> String {
+        let home = box.home.path(percentEncoded: false)
+        let prefix = home.hasSuffix("/") ? home : home + "/"
+        return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+    }
+}
+
 @Suite("Duplicate removal")
 struct DuplicateRemovalTests {
     @Test func keeperFollowsTheRuleAndPrefersProtectedCopies() {

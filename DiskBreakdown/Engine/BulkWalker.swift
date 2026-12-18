@@ -22,6 +22,10 @@ final class BulkWalker: @unchecked Sendable {
         var skipPackages = false
         /// When true, folders whose names start with "." are not entered.
         var skipHiddenDirectories = false
+        /// Asked about every folder the other options let through, with its full path: true means it is not entered.
+        /// It runs once per folder on the walk's threads, so it must answer from the name alone whenever it can
+        /// (as `ProjectFolderFinder.isBuildFolder` does).
+        var skipDirectory: (@Sendable (_ path: String) -> Bool)?
         /// Files of at least this many bytes are collected in `Result.largeFiles`.
         var largeFileThreshold: Int64?
         /// Threads that may share one walk (the calling thread included).
@@ -113,6 +117,7 @@ final class BulkWalker: @unchecked Sendable {
         self.foldedSuffixes = options.skipDirectorySuffixes.map(SafetyGuard.fold)
         let plain = options.skipDirectoryNames.isEmpty && options.skipDirectorySuffixes.isEmpty
             && !options.skipHiddenDirectories && !options.skipPackages && options.largeFileThreshold == nil
+            && options.skipDirectory == nil
         self.cache = plain ? options.cache : nil
         self.isCancelled = isCancelled
     }
@@ -346,6 +351,7 @@ final class BulkWalker: @unchecked Sendable {
                         if foldedSuffixes.contains(where: { folded.hasSuffix($0) }) { continue }
                     }
                     if options.skipPackages, bundleBit || SafetyGuard.isPackageName(folderName) { continue }
+                    if let skip = options.skipDirectory, skip(prefix + folderName) { continue }
                     found.folders.append(prefix + folderName)
                     continue
                 }

@@ -5,6 +5,8 @@ import SwiftUI
 /// Debug-only: `DiskBreakdown --export-snapshots <folder>` renders the main screens to PNG
 /// (light and dark) and quits. Used to check the UI from the command line; Release builds ignore it.
 /// `--window --pages` captures the Find pages at 1000×680 and 900×600 instead, with `layout.txt` beside them.
+/// Duplicates is captured searching, with results (top and end), with its "Not worth removing" section open, and with
+/// nothing worth removing (closed and open).
 @MainActor
 enum SnapshotExporter {
     static var requestedFolder: URL? {
@@ -84,29 +86,51 @@ enum SnapshotExporter {
     private static func capturePages(model: AppModel, window: NSWindow, into folder: URL) async {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         let home = model.home
-        let pages: [(name: String, page: SidebarItem, prepare: @MainActor () -> Void)] = [
-            ("duplicates-searching", .duplicates, {
+        let all = sampleDuplicateGroups(home: home) + sampleNotWorthGroups(home: home)
+        let notWorth = sampleNotWorthGroups(home: home)
+        // `toEnd`: the detail column's list is scrolled to its last row before the capture.
+        let pages: [(name: String, page: SidebarItem, toEnd: Bool, prepare: @MainActor () -> Void)] = [
+            ("duplicates-searching", .duplicates, false, {
                 model.duplicates.showSample(groups: [], progress: .init(phase: .confirming, done: 1680, total: 2082))
             }),
-            ("duplicates-results", .duplicates, {
-                model.duplicates.showSample(groups: sampleDuplicateGroups(home: home), progress: nil)
+            ("duplicates-results", .duplicates, false, {
+                model.duplicates.showSample(groups: all, progress: nil)
             }),
-            ("large-files", .largeFiles, {}),
-            ("projects", .projects, {}),
-            ("location", .target("downloads"), {}),
-            ("uninstaller", .uninstaller, {
+            ("duplicates-results-end", .duplicates, true, {
+                model.duplicates.showSample(groups: all, progress: nil)
+            }),
+            ("duplicates-expanded-end", .duplicates, true, {
+                model.duplicates.showSample(groups: all, progress: nil, showsNotWorth: true)
+            }),
+            ("duplicates-none-worth", .duplicates, false, {
+                model.duplicates.showSample(groups: notWorth, progress: nil)
+            }),
+            ("duplicates-none-worth-expanded", .duplicates, false, {
+                model.duplicates.showSample(groups: notWorth, progress: nil, showsNotWorth: true)
+            }),
+            ("large-files", .largeFiles, false, {}),
+            ("projects", .projects, false, {}),
+            ("location", .target("downloads"), false, {}),
+            ("uninstaller", .uninstaller, false, {
                 let (app, leftovers) = sampleUninstall(home: home)
                 model.uninstaller.showSample(app: app, leftovers: leftovers)
             }),
         ]
         var lines: [String] = []
         for size in [NSSize(width: 1000, height: 680), NSSize(width: 900, height: 600)] {
-            for (name, page, prepare) in pages {
+            for (name, page, toEnd, prepare) in pages {
                 model.snapshotPage = nil
                 prepare()
                 model.snapshotPage = page
                 window.setContentSize(size)
                 try? await Task.sleep(for: .seconds(1.2))
+                if toEnd {
+                    // The list learns its rows' real heights as it scrolls, so the end moves: scroll a few times.
+                    for _ in 0..<4 {
+                        scrollDetailListToEnd(window)
+                        try? await Task.sleep(for: .seconds(0.4))
+                    }
+                }
                 let file = "\(name)-\(Int(size.width))x\(Int(size.height)).png"
                 save(window, to: folder.appending(path: file))
                 lines.append("\(file): " + layoutReport(window) + " · page min " + minimumSize(of: page, model: model))
@@ -166,6 +190,48 @@ enum SnapshotExporter {
             }
         }
         return parts.joined(separator: " · ")
+    }
+
+    /// Scrolls the biggest scrolling list of the detail column to its last row.
+    private static func scrollDetailListToEnd(_ window: NSWindow) {
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+        }
+        guard let root = window.contentView?.superview ?? window.contentView,
+              let list = scrollViews(in: root).max(by: { $0.frame.height * $0.frame.width < $1.frame.height * $1.frame.width }),
+              let document = list.documentView else { return }
+        let clip = list.contentView
+        // Only down: the list starts under the sidebar, so its horizontal offset is not 0 and stays as it is.
+        let y = document.isFlipped ? max(0, document.bounds.height - clip.bounds.height + list.contentInsets.bottom) : 0
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+        list.reflectScrolledClipView(clip)
+    }
+
+    /// Two groups that free almost nothing: a recording duplicated in Finder (an APFS clone, the copies share their
+    /// blocks) and a video kept in two checkouts of one repository (never ticked). Nothing on disk is read.
+    private static func sampleNotWorthGroups(home: URL) -> [DuplicateGroup] {
+        let mb: Int64 = 1_000_000, day: TimeInterval = 86_400
+        let samples: [(String, Int64, [String])] = [
+            ("Keynote rehearsal recording 2026-11-30.mov", 2_300 * mb, [
+                "Movies/Recordings",
+                "Desktop/Recordings for the conference talk",
+            ]),
+            ("hero-background-loop-4k.mp4", 640 * mb, [
+                "Developer/projects/website-redesign-2026/public/videos",
+                "Developer/projects/website-redesign-2026-hero-worktree/public/videos",
+                "Developer/projects/marketing-site/static/media",
+            ]),
+        ]
+        return samples.enumerated().map { index, sample in
+            let (name, bytes, folders) = sample
+            let files = folders.enumerated().map { i, folder in
+                DuplicateFile(path: home.appending(path: folder).appending(path: name).path(percentEncoded: false), bytes: bytes,
+                              modified: .now.addingTimeInterval(-day * Double(10 * (i + 1) + index)), device: 1,
+                              inode: UInt64(100 + index * 10 + i), privateBytes: index == 0 ? 48_000 : bytes, removable: true,
+                              inRepository: folder.hasPrefix("Developer/projects"))
+            }
+            return DuplicateGroup(id: String(repeating: "\(index + 6)", count: 64), bytes: bytes, files: files)
+        }
     }
 
     /// Six groups of three or four copies with long paths; nothing on disk is read.

@@ -265,6 +265,26 @@ enum ProjectFolderFinder {
         return nil
     }
 
+    /// Names a rule can end in: the exact names and the last part of each sub-path rule ("cache" of ".angular/cache").
+    private static let lastNames = exactNames.union(subPathRules.compactMap { $0.name.split(separator: "/").last.map(String.init) })
+
+    /// A project's regenerable folder (build output, dependencies, caches) by the same rules the Project build folders
+    /// page uses: the name, the project's marker file beside it, and what is inside, so a `build` folder of photos
+    /// with no project around it is an ordinary folder. Git is not asked, and the folder is not measured. Answers from
+    /// the name alone for almost every folder (no disk access), so a walk can ask about each one it meets.
+    static func isBuildFolder(_ path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent
+        guard lastNames.contains(name) || globNames.contains(where: { NamePattern.matches(name, $0) }) else { return false }
+        let url = URL(filePath: path, directoryHint: .isDirectory)
+        if matchedRule(for: url, parent: url.deletingLastPathComponent()) != nil { return true }
+        // "tmp/cache" next to config/application.rb: the markers sit beside the first part of the rule's path.
+        for rule in subPathRules where path.hasSuffix("/" + rule.name) {
+            let parent = (0..<rule.name.split(separator: "/").count).reduce(url) { folder, _ in folder.deletingLastPathComponent() }
+            if matchedRule(for: url, parent: parent) != nil { return true }
+        }
+        return false
+    }
+
     private static func evaluate(_ url: URL, rule: ProjectFolderRule, home: URL, toolsInstalled: Bool,
                                  measure: Bool = true) -> ProjectFolder? {
         // Links in parent folders are resolved first: the repository is where the folder really is.

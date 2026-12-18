@@ -11,7 +11,7 @@ struct DuplicatesView: View {
             VStack(alignment: .leading, spacing: 12) {
                 // No `fixedSize` here: asked for its smallest size, a fixed-height text answers with its height at
                 // zero width (thousands of points), and the split view then stretched the whole window to that.
-                Text("Files with exactly the same contents, anywhere in your home folder. DiskBreakdown compares sizes first, then every byte (SHA-256), so files that only look alike are never listed. Left out: Library, the Trash, cloud folders, apps, Photos and other libraries, hidden folders (.git, ~/.npm…), and tool folders like node_modules, Pods, venv and Xcode build data, where removing one file can break something.")
+                Text("Files with exactly the same contents, anywhere in your home folder. DiskBreakdown compares sizes first, then every byte (SHA-256), so files that only look alike are never listed. Left out: Library, the Trash, cloud folders, apps, Photos and other libraries, hidden folders (.git, ~/.npm…), tool folders like node_modules, Pods and venv, and the build output of projects (bin, obj, dist, target, DerivedData…), where removing one file can break something. Copies that would free almost nothing, APFS clones and copies inside code repositories, wait closed at the bottom.")
                     .foregroundStyle(.secondary)
                     .layoutPriority(1)
                 DuplicateFilters()
@@ -45,13 +45,20 @@ struct DuplicatesView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
-                    ForEach(duplicates.groups) { group in
+                    if duplicates.worthGroups.isEmpty {
+                        NothingWorthRemoving()
+                    }
+                    ForEach(duplicates.worthGroups) { group in
+                        GroupSection(group: group)
+                    }
+                    if !duplicates.notWorthGroups.isEmpty {
                         Section {
-                            ForEach(group.files) { file in
-                                DuplicateRow(file: file, group: group)
+                            NotWorthToggle()
+                        }
+                        if duplicates.showsNotWorth {
+                            ForEach(duplicates.notWorthGroups) { group in
+                                GroupSection(group: group)
                             }
-                        } header: {
-                            GroupHeader(group: group)
                         }
                     }
                 }
@@ -166,10 +173,97 @@ private struct StatusLine: View {
             }
         }
         guard duplicates.lastSearch != nil else { return " " }
-        let groups = duplicates.groups.count
-        let copies = duplicates.groups.reduce(0) { $0 + $1.files.count }
-        return groups == 0 ? "No duplicates found."
-            : "\(groups) file\(groups == 1 ? "" : "s") with duplicates, \(copies) copies in all · \(duplicates.selectedCount) ticked · \(ByteFormat.string(duplicates.selectedReclaimable)) to get back"
+        // Counts what is listed; the closed section at the bottom gets its own count.
+        let groups = duplicates.worthGroups.count, hidden = duplicates.notWorthGroups.count
+        let copies = duplicates.worthGroups.reduce(0) { $0 + $1.files.count }
+        let ticked = "\(duplicates.selectedCount) ticked · \(ByteFormat.string(duplicates.selectedReclaimable)) to get back"
+        let below = "\(hidden) not worth removing, at the bottom"
+        if groups == 0 {
+            if hidden == 0 { return "No duplicates found." }
+            return "No duplicates worth removing · \(hidden) file\(hidden == 1 ? "" : "s") whose copies free almost nothing, at the bottom"
+                + (duplicates.selectedCount > 0 ? " · " + ticked : "")
+        }
+        return "\(groups) file\(groups == 1 ? "" : "s") with duplicates, \(copies) copies in all · " + ticked
+            + (hidden > 0 ? " · " + below : "")
+    }
+}
+
+/// One group: its name and what it frees, then a row per copy.
+private struct GroupSection: View {
+    let group: DuplicateGroup
+
+    var body: some View {
+        Section {
+            ForEach(group.files) { file in
+                DuplicateRow(file: file, group: group)
+            }
+        } header: {
+            GroupHeader(group: group)
+        }
+    }
+}
+
+/// Opens and closes the "Not worth removing" section: a whole-row button with a disclosure chevron, read out as
+/// one control with its state.
+private struct NotWorthToggle: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let duplicates = model.duplicates
+        let count = duplicates.notWorthGroups.count
+        Button {
+            duplicates.showsNotWorth.toggle()
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "chevron.right")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(duplicates.showsNotWorth ? 90 : 0))
+                    .frame(width: 14)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Not worth removing (\(count))")
+                        .font(.headline)
+                        .monospacedDigit()
+                    Text("Removing these would free almost nothing: the copies are APFS clones sharing their space, or they sit inside code repositories, so none is ticked. Each copy says why. You can still tick one yourself.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.vertical, 4)
+        .accessibilityLabel("Not worth removing, \(count) file\(count == 1 ? "" : "s")")
+        .accessibilityValue(duplicates.showsNotWorth ? "Expanded" : "Collapsed")
+        .accessibilityHint(duplicates.showsNotWorth ? "Hides these files" : "Shows files whose copies would free almost nothing")
+    }
+}
+
+/// The first row of the list when every group found frees almost nothing: says so, above the closed section.
+private struct NothingWorthRemoving: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        // Compact, so the section it points to stays in view at the smallest window size.
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "checkmark.circle")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("No duplicates worth removing")
+                    .font(.title3.weight(.semibold))
+                Text("Every duplicate of \(model.duplicates.minimumMB) MB or more would free almost nothing: its copies are APFS clones sharing their space, or they sit inside code repositories. They are in the section below.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 12)
+        .accessibilityElement(children: .combine)
+        .listRowSeparator(.hidden)
     }
 }
 
@@ -178,7 +272,8 @@ private struct GroupHeader: View {
     let group: DuplicateGroup
 
     var body: some View {
-        let frees = model.duplicates.reclaimable(group)
+        let duplicates = model.duplicates
+        let frees = duplicates.reclaimable(group)
         HStack(alignment: .firstTextBaseline) {
             Text(group.files[0].name)
                 .font(.headline)
@@ -186,11 +281,22 @@ private struct GroupHeader: View {
             Text("\(group.files.count) copies · \(ByteFormat.string(group.bytes)) each")
                 .foregroundStyle(.secondary)
             Spacer()
-            Text(frees > 0 ? "Frees \(ByteFormat.string(frees))" : "Frees almost nothing")
+            Text(frees > 0 ? "Frees \(ByteFormat.string(frees))" : status(ticked: !duplicates.selections[group.id, default: []].isEmpty))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// What the header says when the ticked copies free nothing worth a number.
+    private func status(ticked: Bool) -> String {
+        if ticked { return "Frees almost nothing" }
+        let duplicates = model.duplicates
+        // In the closed section nothing starts ticked: say what ticking would give, or why the copies are kept.
+        if duplicates.isNotWorth(group) {
+            return group.defaultSelection(duplicates.keepRule).isEmpty ? "Kept: inside code repositories" : "Would free almost nothing"
+        }
+        return "Nothing ticked"
     }
 }
 

@@ -9,9 +9,23 @@ final class DuplicatesModel {
     var minimumMB = 1
     /// Which copy of each group is kept by default. Changing it ticks the other copies again.
     var keepRule: DuplicateGroup.KeepRule = .shortestPath {
-        didSet { if oldValue != keepRule { selections = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.defaultSelection(keepRule)) }) } }
+        didSet {
+            guard oldValue != keepRule else { return }
+            regroup()
+            selections = defaultSelections()
+        }
     }
-    private(set) var groups: [DuplicateGroup] = []
+    /// Every group found, in the order of the search.
+    private(set) var groups: [DuplicateGroup] = [] {
+        didSet { regroup() }
+    }
+    /// The groups listed: their default ticks free real space (`DuplicateGroup.isWorthRemoving`), most first.
+    private(set) var worthGroups: [DuplicateGroup] = []
+    /// The groups whose copies free almost nothing (APFS clones) or are all kept (code repositories), listed in a
+    /// section at the bottom that starts closed.
+    private(set) var notWorthGroups: [DuplicateGroup] = []
+    /// The "Not worth removing" section is open. Closed again by every new search.
+    var showsNotWorth = false
     /// Paths ticked for the Trash, per group id. Never every copy of a group.
     private(set) var selections: [String: Set<String>] = [:]
     private(set) var progress: DuplicateFinder.Progress?
@@ -35,8 +49,9 @@ final class DuplicatesModel {
                 Task { @MainActor in self.update(p) }
             }
             guard !Task.isCancelled else { return }
+            showsNotWorth = false
             groups = found
-            selections = Dictionary(uniqueKeysWithValues: found.map { ($0.id, $0.defaultSelection(keepRule)) })
+            selections = defaultSelections()
             isSearching = false
             progress = nil
             lastSearch = .now
@@ -49,6 +64,19 @@ final class DuplicatesModel {
         isSearching = false
         progress = nil
     }
+
+    private func regroup() {
+        (worthGroups, notWorthGroups) = DuplicateGroup.split(groups, keep: keepRule)
+    }
+
+    /// The keep rule's ticks in the groups worth removing, and none in the closed section: nothing the list hides is
+    /// ever moved. The user can still tick a copy there by hand.
+    private func defaultSelections() -> [String: Set<String>] {
+        Dictionary(uniqueKeysWithValues: worthGroups.map { ($0.id, $0.defaultSelection(keepRule)) } + notWorthGroups.map { ($0.id, []) })
+    }
+
+    /// The group is in the "Not worth removing" section.
+    func isNotWorth(_ group: DuplicateGroup) -> Bool { notWorthGroups.contains { $0.id == group.id } }
 
     private func update(_ p: DuplicateFinder.Progress) {
         guard isSearching else { return }
@@ -121,12 +149,13 @@ final class DuplicatesModel {
 extension DuplicatesModel {
     /// Debug only, for `SnapshotExporter`: shows `groups` as a finished search, or, with `progress`, a search
     /// still running. Nothing is read from disk.
-    func showSample(groups: [DuplicateGroup], progress: DuplicateFinder.Progress?) {
+    func showSample(groups: [DuplicateGroup], progress: DuplicateFinder.Progress?, showsNotWorth: Bool = false) {
         task?.cancel()
         task = nil
         hint = nil
+        self.showsNotWorth = showsNotWorth
         self.groups = groups
-        selections = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.defaultSelection(keepRule)) })
+        selections = defaultSelections()
         isSearching = progress != nil
         self.progress = progress
         lastSearch = progress == nil ? .now : nil

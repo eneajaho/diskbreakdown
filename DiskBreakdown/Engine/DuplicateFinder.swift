@@ -43,9 +43,12 @@ struct DuplicateGroup: Sendable, Hashable, Identifiable {
         var id: String { rawValue }
     }
 
-    /// The copy `rule` keeps. A copy that cannot be removed anyway (protected folder) is always preferred.
+    /// The copy `rule` keeps. A copy that cannot be removed anyway (protected folder) is always preferred, then a copy
+    /// inside a code repository (the project may need it there, so it is never ticked anyway): a group with one copy
+    /// in a project and one in Downloads keeps the project's and ticks the other.
     func keeper(_ rule: KeepRule) -> DuplicateFile {
-        let pool = files.contains { !$0.removable } ? files.filter { !$0.removable } : files
+        let pool = files.contains { !$0.removable } ? files.filter { !$0.removable }
+            : files.contains { $0.inRepository } ? files.filter { $0.inRepository } : files
         return pool.min { a, b in
             switch rule {
             case .shortestPath: Self.shorter(a.path, b.path)
@@ -73,6 +76,34 @@ struct DuplicateGroup: Sendable, Hashable, Identifiable {
     func reclaimable(_ selection: Set<String>) -> Int64 {
         guard let chosen = validated(selection) else { return 0 }
         return files.filter { chosen.contains($0.path) }.reduce(0) { $0 + $1.privateBytes }
+    }
+
+    /// What the copies `rule` ticks by default give back.
+    func defaultReclaimable(_ rule: KeepRule) -> Int64 { reclaimable(defaultSelection(rule)) }
+
+    /// The least a group must give back, with its default ticks, to be listed among the duplicates worth removing.
+    static let worthMinimumBytes: Int64 = 1_000_000
+
+    /// True when the copies ticked by default free real space: at least 1 MB and at least a tenth of one copy, the
+    /// same tenth below which a single copy counts as an APFS clone. Not worth it: every removable copy is a clone of
+    /// another (they share their blocks), or every copy sits in a code repository, so nothing is ticked.
+    func isWorthRemoving(_ rule: KeepRule) -> Bool { isWorth(freeing: defaultReclaimable(rule)) }
+
+    private func isWorth(freeing freed: Int64) -> Bool { freed >= max(Self.worthMinimumBytes, bytes / 10) }
+
+    /// Groups worth removing, the most space given back first, and the rest, the biggest first (size times copies).
+    /// Judged by the default ticks, never by the user's own, so ticking a copy by hand moves no group.
+    static func split(_ groups: [DuplicateGroup], keep rule: KeepRule) -> (worth: [DuplicateGroup], notWorth: [DuplicateGroup]) {
+        let freed = Dictionary(groups.map { ($0.id, $0.defaultReclaimable(rule)) }, uniquingKeysWith: { a, _ in a })
+        let worth = groups.filter { $0.isWorth(freeing: freed[$0.id]!) }.sorted {
+            let (a, b) = (freed[$0.id]!, freed[$1.id]!)
+            return a != b ? a > b : $0.bytes != $1.bytes ? $0.bytes > $1.bytes : $0.id < $1.id
+        }
+        let notWorth = groups.filter { !$0.isWorth(freeing: freed[$0.id]!) }.sorted {
+            let (a, b) = ($0.bytes * Int64($0.files.count), $1.bytes * Int64($1.files.count))
+            return a != b ? a > b : $0.id < $1.id
+        }
+        return (worth, notWorth)
     }
 
     /// Fewer folders first, then the shorter path, then alphabetical.
@@ -112,6 +143,9 @@ enum DuplicateFinder {
     // folder named like one (`SafetyGuard.isPackageName`: the endings in `SafetyGuard.packageSuffixes` and any
     // extension macOS knows as a package, such as Keynote's or Scrivener's) and every folder marked a package only
     // by its Finder bundle bit (`BulkWalker.Options.skipPackages`). Case is ignored.
+    // A project's build output and other regenerable folders (bin and obj beside a .csproj, target beside Cargo.toml,
+    // dist or build beside package.json…) are not entered either: they are judged by the Project build folders rules
+    // (`ProjectFolderFinder.isBuildFolder`), so a `build` folder with no project marker beside it is still searched.
 
     static let edgeBytes = 64 * 1024
     static let chunkBytes = 1024 * 1024
@@ -196,6 +230,7 @@ enum DuplicateFinder {
         options.skipDirectoryNames = skippedFolderNames
         options.skipPackages = true
         options.skipHiddenDirectories = true
+        options.skipDirectory = { ProjectFolderFinder.isBuildFolder($0) }
         // Allocated size can be a little below the logical size (compressed files), so collect generously.
         options.largeFileThreshold = max(1, minimumBytes / 2)
         let homePath = home.path(percentEncoded: false)
@@ -207,7 +242,8 @@ enum DuplicateFinder {
         for name in entries.sorted() where !skippedHome.contains(SafetyGuard.fold(name)) && !name.hasPrefix(".") {
             if isCancelled() { return [] }
             let path = (homePath as NSString).appendingPathComponent(name)
-            if !skippedNames.contains(SafetyGuard.fold(name)), !SafetyGuard.isPackageName(name), !SafetyGuard.hasBundleBit(path) {
+            if !skippedNames.contains(SafetyGuard.fold(name)), !SafetyGuard.isPackageName(name), !SafetyGuard.hasBundleBit(path),
+               !ProjectFolderFinder.isBuildFolder(path) {
                 paths += BulkWalker.walk(path, options: options, isCancelled: isCancelled).largeFiles.map(\.path)
             }
         }
