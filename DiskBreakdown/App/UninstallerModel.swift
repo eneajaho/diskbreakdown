@@ -199,9 +199,9 @@ final class UninstallerModel {
 extension UninstallerModel {
     /// Debug only, for `SnapshotExporter`: one sample app, chosen, with sample leftovers, so the page renders
     /// without listing /Applications or reading the Library.
-    func showSample(app: InstalledApp, leftovers: [Leftover]) {
+    func showSample(app: InstalledApp, leftovers: [Leftover], otherApps: [InstalledApp] = []) {
         leftoverTask?.cancel()
-        apps = [app]
+        apps = [app] + otherApps
         hasLoaded = true
         isLoading = false
         chosen = app

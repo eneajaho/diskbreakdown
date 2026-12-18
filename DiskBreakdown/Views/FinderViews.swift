@@ -67,7 +67,7 @@ struct ProjectCharts: View {
                                                   count: folders.count, frees: folders.reduce(0) { $0 + $1.item.frees }) }
                     .sorted { $0.bytes > $1.bytes }.prefix(8).map { $0 }, unit: "folder")
                 Text("Faint bar: size on disk. Solid bar: what removing frees. pnpm, Bun and .NET share files with their package stores, so removing those gives back less.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .font(.caption).foregroundStyle(.secondary).layoutPriority(1)
             }
             MagnitudeBars(title: "By last change", rows: AgeBucket.allCases.map { bucket in
                 let folders = model.projectJunk.filter { AgeBucket.of($0.item.lastChanged) == bucket }

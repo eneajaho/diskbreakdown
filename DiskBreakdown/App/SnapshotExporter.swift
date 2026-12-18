@@ -115,6 +115,18 @@ enum SnapshotExporter {
                 let (app, leftovers) = sampleUninstall(home: home)
                 model.uninstaller.showSample(app: app, leftovers: leftovers)
             }),
+            // An app that can't be removed (here DiskBreakdown itself) shows a notice above the list.
+            ("uninstaller-refused", .uninstaller, false, {
+                let (sample, leftovers) = sampleUninstall(home: home)
+                let app = InstalledApp(url: sample.url, name: sample.name, bundleID: Bundle.main.bundleIdentifier,
+                                       version: sample.version, otherNames: [], bytes: sample.bytes, lastUsed: sample.lastUsed)
+                let others = (1...40).map { i in
+                    InstalledApp(url: URL(filePath: "/Applications/Sample App \(i).app"), name: "Sample App \(i)",
+                                 bundleID: "com.example.sample-\(i)", version: "1.\(i)", otherNames: [],
+                                 bytes: Int64(i) * 90_000_000, lastUsed: nil)
+                }
+                model.uninstaller.showSample(app: app, leftovers: leftovers, otherApps: others)
+            }),
         ]
         var lines: [String] = []
         for size in [NSSize(width: 1000, height: 680), NSSize(width: 900, height: 600)] {

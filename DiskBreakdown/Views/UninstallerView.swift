@@ -348,8 +348,10 @@ private struct NoticeBanner<Actions: View>: View {
             Image(systemName: systemImage)
                 .foregroundStyle(.tint)
                 .accessibilityHidden(true)
+            // No vertical fixedSize: it makes SwiftUI measure the page's minimum at zero width, which grows the
+            // window past the screen (the sidebar jumps and the top of the page can't be reached).
             Text(text)
-                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
             Spacer(minLength: 8)
             actions
         }

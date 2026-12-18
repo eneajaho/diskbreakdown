@@ -43,6 +43,9 @@ struct ContentView: View {
                 case .uninstaller: UninstallerView()
                 }
             }
+            // A page may never ask for more than the window has: a too-tall minimum grows the split view past the
+            // window, so the sidebar jumps and the top of the page can't be scrolled to.
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
             .toolbar {
                 ToolbarItem(placement: .navigation) { ScanStatus() }
                 ToolbarItem {
