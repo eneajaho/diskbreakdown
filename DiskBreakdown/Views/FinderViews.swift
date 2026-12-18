@@ -38,6 +38,7 @@ struct LargeFilesView: View {
             if model.largeFiles.isEmpty {
                 ContentUnavailableView(model.largeFilesScanning ? "Searching your home folder…" : "Choose a size and search",
                                        systemImage: "doc.badge.ellipsis")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 LargeFilesCharts().padding(20)
                 Divider()
@@ -48,6 +49,8 @@ struct LargeFilesView: View {
                          showParent: true)
             }
         }
+        // A content-unavailable view doesn't fill the height by itself: without this the page sat in the middle.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .navigationTitle("Large files")
     }
 }
@@ -110,6 +113,7 @@ struct ProjectJunkView: View {
             if model.projectJunk.isEmpty {
                 ContentUnavailableView(model.projectScanning ? "Searching projects…" : "Search your development folders",
                                        systemImage: "folder.badge.gearshape")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProjectCharts()
                 .padding(20)
@@ -117,6 +121,7 @@ struct ProjectJunkView: View {
                 ProjectFolderList()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .navigationTitle("Project build folders")
     }
 

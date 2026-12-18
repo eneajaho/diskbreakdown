@@ -91,6 +91,10 @@ final class AppModel {
     let duplicates = DuplicatesModel()
     /// The App uninstaller page.
     let uninstaller = UninstallerModel()
+    #if DEBUG
+    /// Debug only: the sidebar page `SnapshotExporter` asks the main window to show.
+    var snapshotPage: SidebarItem?
+    #endif
 
     private var scanTask: Task<Void, Never>?
     /// Reads the worktrees' git state after a scan; a newer scan cancels it, so old answers never land.

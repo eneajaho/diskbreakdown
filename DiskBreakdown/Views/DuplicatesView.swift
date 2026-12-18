@@ -7,38 +7,34 @@ struct DuplicatesView: View {
 
     var body: some View {
         let duplicates = model.duplicates
-        @Bindable var bindable = duplicates
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
+                // No `fixedSize` here: asked for its smallest size, a fixed-height text answers with its height at
+                // zero width (thousands of points), and the split view then stretched the whole window to that.
                 Text("Files with exactly the same contents, anywhere in your home folder. DiskBreakdown compares sizes first, then every byte (SHA-256), so files that only look alike are never listed. Left out: Library, the Trash, cloud folders, apps, Photos and other libraries, hidden folders (.git, ~/.npm…), and tool folders like node_modules, Pods, venv and Xcode build data, where removing one file can break something.")
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 16) {
-                    Picker("At least", selection: $bindable.minimumMB) {
-                        Text("1 MB").tag(1)
-                        Text("10 MB").tag(10)
-                        Text("100 MB").tag(100)
-                    }
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    .disabled(duplicates.isSearching)
-                    Picker("Keep", selection: $bindable.keepRule) {
-                        ForEach(DuplicateGroup.KeepRule.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    .help("Which copy of each file stays where it is. You can change it per file below.")
-                    Button(duplicates.isSearching ? "Stop" : (duplicates.lastSearch == nil ? "Search" : "Search again")) {
+                    .layoutPriority(1)
+                DuplicateFilters()
+                HStack(spacing: 12) {
+                    Button {
                         if duplicates.isSearching { duplicates.cancel() } else { duplicates.search(home: model.home) }
+                    } label: {
+                        // As wide as its longest title, so "Search" turning into "Stop" moves nothing.
+                        ZStack {
+                            Text("Search again").hidden().accessibilityHidden(true)
+                            Text(duplicates.isSearching ? "Stop" : (duplicates.lastSearch == nil ? "Search" : "Search again"))
+                        }
                     }
-                    Spacer()
+                    // Last in the row, so its title can grow with the numbers without moving anything else.
                     Button {
                         model.pendingTrash = duplicates.trashRequest(using: model)
                     } label: {
                         Label(moveTitle, systemImage: "trash")
+                            .monospacedDigit()
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(duplicates.selectedCount == 0 || duplicates.isSearching)
+                    Spacer(minLength: 0)
                 }
                 StatusLine()
             }
@@ -46,6 +42,7 @@ struct DuplicatesView: View {
             Divider()
             if duplicates.groups.isEmpty {
                 emptyState
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List {
                     ForEach(duplicates.groups) { group in
@@ -61,6 +58,7 @@ struct DuplicatesView: View {
                 .opacity(duplicates.isSearching ? 0.5 : 1)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .navigationTitle("Duplicates")
     }
 
@@ -84,6 +82,57 @@ struct DuplicatesView: View {
             ContentUnavailableView("Choose a size and search", systemImage: "doc.on.doc",
                                    description: Text("Nothing is read until you search, and nothing moves until you confirm."))
         }
+    }
+}
+
+/// The two choices of the search: one row when the column is wide enough, otherwise one per row with the labels in a
+/// column. The choice depends only on the column's width (the pickers never change size), never on a click.
+private struct DuplicateFilters: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Text("At least")
+                minimumPicker
+                Text("Keep").padding(.leading, 12)
+                keepPicker
+            }
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 8) {
+                GridRow {
+                    Text("At least").gridColumnAlignment(.trailing)
+                    minimumPicker
+                }
+                GridRow {
+                    Text("Keep")
+                    keepPicker
+                }
+            }
+        }
+    }
+
+    private var minimumPicker: some View {
+        @Bindable var duplicates = model.duplicates
+        return Picker("At least", selection: $duplicates.minimumMB) {
+            Text("1 MB").tag(1)
+            Text("10 MB").tag(10)
+            Text("100 MB").tag(100)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .disabled(duplicates.isSearching)
+    }
+
+    private var keepPicker: some View {
+        @Bindable var duplicates = model.duplicates
+        return Picker("Keep", selection: $duplicates.keepRule) {
+            ForEach(DuplicateGroup.KeepRule.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .help("Which copy of each file stays where it is. You can change it per file below.")
     }
 }
 

@@ -21,15 +21,18 @@ struct TargetDetailView: View {
                 } actions: {
                     Button("Measure") { model.measureOnRequest(target) }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !state.exists {
                 ContentUnavailableView("Nothing here", systemImage: "checkmark.circle",
                                        description: Text("This folder does not exist on this Mac."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if state.unreadable && state.items.isEmpty {
                 FullDiskAccessNote().padding()
                 Spacer()
             } else if state.items.isEmpty {
                 ContentUnavailableView("Empty", systemImage: "checkmark.circle",
                                        description: Text("Nothing to clean here."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ItemList(items: state.items,
                          selected: target.action == .trashChildren ? state.selected : nil,
@@ -40,6 +43,8 @@ struct TargetDetailView: View {
                          note: target.id == "agent-worktrees" ? { model.worktreeNote($0) } : nil)
             }
         }
+        // The empty states above don't fill the height by themselves: keep the header at the top.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .navigationTitle(target.title)
         .confirmationDialog(confirmTitle(state), isPresented: $confirming, titleVisibility: .visible) {
             Button(confirmButton, role: .destructive) {

@@ -184,19 +184,22 @@ private struct AppDetailPane: View {
             }
 
             Divider()
-            HStack {
+            // Two rows at every width: the summary, then the button, last, so its title can grow with the numbers
+            // without moving anything or being cut short.
+            VStack(alignment: .leading, spacing: 8) {
                 Text(summary)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
-                Spacer()
                 Button {
                     model.pendingTrash = model.uninstaller.trashRequest(using: model)
                 } label: {
                     Label(actionTitle, systemImage: "trash")
+                        .monospacedDigit()
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(refusal != nil || itemCount == 0 || model.uninstaller.leftoversLoading)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
         }
     }

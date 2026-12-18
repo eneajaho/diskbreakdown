@@ -116,3 +116,20 @@ final class DuplicatesModel {
         app.refreshVolume()
     }
 }
+
+#if DEBUG
+extension DuplicatesModel {
+    /// Debug only, for `SnapshotExporter`: shows `groups` as a finished search, or, with `progress`, a search
+    /// still running. Nothing is read from disk.
+    func showSample(groups: [DuplicateGroup], progress: DuplicateFinder.Progress?) {
+        task?.cancel()
+        task = nil
+        hint = nil
+        self.groups = groups
+        selections = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.defaultSelection(keepRule)) })
+        isSearching = progress != nil
+        self.progress = progress
+        lastSearch = progress == nil ? .now : nil
+    }
+}
+#endif

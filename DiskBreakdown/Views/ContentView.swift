@@ -71,6 +71,11 @@ struct ContentView: View {
         .sheet(isPresented: Bindable(model).showQuickClean) { QuickCleanSheet() }
         .sheet(item: Bindable(model).pendingTrash) { TrashConfirmSheet(request: $0) }
         .overlay(alignment: .bottom) { MessageBanner() }
+        #if DEBUG
+        .onChange(of: model.snapshotPage) { _, page in
+            if let page { selection = page }
+        }
+        #endif
     }
 }
 

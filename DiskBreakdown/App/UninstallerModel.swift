@@ -194,3 +194,20 @@ final class UninstallerModel {
         model.refreshVolume()
     }
 }
+
+#if DEBUG
+extension UninstallerModel {
+    /// Debug only, for `SnapshotExporter`: one sample app, chosen, with sample leftovers, so the page renders
+    /// without listing /Applications or reading the Library.
+    func showSample(app: InstalledApp, leftovers: [Leftover]) {
+        leftoverTask?.cancel()
+        apps = [app]
+        hasLoaded = true
+        isLoading = false
+        chosen = app
+        self.leftovers = leftovers
+        leftoversLoading = false
+        ticked = Set(leftovers.filter(\.preselect).map(\.id))
+    }
+}
+#endif

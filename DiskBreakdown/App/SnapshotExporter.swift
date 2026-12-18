@@ -4,6 +4,7 @@ import SwiftUI
 #if DEBUG
 /// Debug-only: `DiskBreakdown --export-snapshots <folder>` renders the main screens to PNG
 /// (light and dark) and quits. Used to check the UI from the command line; Release builds ignore it.
+/// `--window --pages` captures the Find pages at 1000×680 and 900×600 instead, with `layout.txt` beside them.
 @MainActor
 enum SnapshotExporter {
     static var requestedFolder: URL? {
@@ -14,6 +15,10 @@ enum SnapshotExporter {
 
     /// `--window`: capture the real window (AppKit controls included) instead of rendering views.
     static var capturesWindow: Bool { ProcessInfo.processInfo.arguments.contains("--window") }
+
+    /// `--window --pages`: capture the Find pages (Duplicates searching and with results, Large files, Project
+    /// build folders, App uninstaller, a location) at 1000×680 and at the 900×600 minimum, instead of the README set.
+    static var capturesPages: Bool { ProcessInfo.processInfo.arguments.contains("--pages") }
 
     /// Renders from sample data (`AppModel.fillWithSampleData`) so no real folder is read and no
     /// macOS permission prompt can block an unattended run.
@@ -54,6 +59,10 @@ enum SnapshotExporter {
     private static func captureWindows(model: AppModel, into folder: URL) async {
         guard let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true })
                 ?? NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 500 }) else { return }
+        if capturesPages {
+            await capturePages(model: model, window: window, into: folder)
+            return
+        }
         window.setContentSize(NSSize(width: 1240, height: 820))
         window.center()
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
@@ -68,6 +77,162 @@ enum SnapshotExporter {
             model.pendingTrash = nil
             try? await Task.sleep(for: .seconds(0.8))
         }
+    }
+
+    /// One capture per page and window size, dark (like Enea's Mac), plus a line of layout numbers per capture
+    /// on stdout: the window, the smallest content size SwiftUI asks for, and the split view's column widths.
+    private static func capturePages(model: AppModel, window: NSWindow, into folder: URL) async {
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        let home = model.home
+        let pages: [(name: String, page: SidebarItem, prepare: @MainActor () -> Void)] = [
+            ("duplicates-searching", .duplicates, {
+                model.duplicates.showSample(groups: [], progress: .init(phase: .confirming, done: 1680, total: 2082))
+            }),
+            ("duplicates-results", .duplicates, {
+                model.duplicates.showSample(groups: sampleDuplicateGroups(home: home), progress: nil)
+            }),
+            ("large-files", .largeFiles, {}),
+            ("projects", .projects, {}),
+            ("location", .target("downloads"), {}),
+            ("uninstaller", .uninstaller, {
+                let (app, leftovers) = sampleUninstall(home: home)
+                model.uninstaller.showSample(app: app, leftovers: leftovers)
+            }),
+        ]
+        var lines: [String] = []
+        for size in [NSSize(width: 1000, height: 680), NSSize(width: 900, height: 600)] {
+            for (name, page, prepare) in pages {
+                model.snapshotPage = nil
+                prepare()
+                model.snapshotPage = page
+                window.setContentSize(size)
+                try? await Task.sleep(for: .seconds(1.2))
+                let file = "\(name)-\(Int(size.width))x\(Int(size.height)).png"
+                save(window, to: folder.appending(path: file))
+                lines.append("\(file): " + layoutReport(window) + " · page min " + minimumSize(of: page, model: model))
+            }
+        }
+        try? lines.joined(separator: "\n").appending("\n").write(to: folder.appending(path: "layout.txt"), atomically: true, encoding: .utf8)
+    }
+
+    /// The smallest size the page's view accepts (SwiftUI's answer to a zero proposal), and its height at the
+    /// width the detail column has beside a 280 pt sidebar.
+    private static func minimumSize(of page: SidebarItem, model: AppModel) -> String {
+        let view: AnyView = switch page {
+        case .duplicates: AnyView(DuplicatesView())
+        case .largeFiles: AnyView(LargeFilesView())
+        case .projects: AnyView(ProjectJunkView())
+        case .uninstaller: AnyView(UninstallerView())
+        case .target(let id): AnyView(TargetDetailView(target: model.targets.first { $0.id == id }!))
+        default: AnyView(EmptyView())
+        }
+        let host = NSHostingController(rootView: view.environment(model))
+        let zero = host.sizeThatFits(in: .zero)
+        let at720 = host.sizeThatFits(in: CGSize(width: 720, height: 0))
+        return "\(Int(zero.width))×\(Int(zero.height)), at 720 wide \(Int(at720.width))×\(Int(at720.height))"
+    }
+
+    /// "window 1000×628 · content min 900×652 · columns 0,0 280×680 | 0,0 1000×680 · lists 280,152 720×528".
+    private static func layoutReport(_ window: NSWindow) -> String {
+        func size(_ s: NSSize) -> String { "\(Int(s.width))×\(Int(s.height))" }
+        var parts = ["window \(size(window.contentLayoutRect.size))", "content min \(size(window.contentMinSize))"]
+        func rect(_ r: NSRect) -> String { "\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))×\(Int(r.height))" }
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+        }
+        func splitViews(in view: NSView) -> [NSSplitView] {
+            (view as? NSSplitView).map { [$0] } ?? view.subviews.flatMap(splitViews)
+        }
+        if let root = window.contentView?.superview ?? window.contentView, let split = splitViews(in: root).first {
+            let columns = split.arrangedSubviews.map { view in
+                rect(view.frame) + (split.isSubviewCollapsed(view) || view.isHidden ? " (collapsed)" : "")
+            }
+            parts.append("columns " + columns.joined(separator: " | "))
+            // The sidebar's list, in window coordinates: rows above the window's top read as an empty sidebar.
+            if let sidebar = split.arrangedSubviews.first, let list = scrollViews(in: sidebar).first {
+                var frame = list.convert(list.bounds, to: nil)
+                frame.origin.y = window.frame.height - frame.maxY
+                parts.append("sidebar list " + rect(frame))
+            }
+            // Scrolling lists in the detail column, in window coordinates (y from the top): a list taller than the
+            // window, or starting above it, is a list whose top can't be scrolled to.
+            if let detail = split.arrangedSubviews.last {
+                let lists = scrollViews(in: detail).filter { $0.frame.height > 60 }.map { view in
+                    var frame = view.convert(view.bounds, to: nil)
+                    frame.origin.y = window.frame.height - frame.maxY
+                    return rect(frame)
+                }
+                if !lists.isEmpty { parts.append("lists " + lists.joined(separator: ", ")) }
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Six groups of three or four copies with long paths; nothing on disk is read.
+    private static func sampleDuplicateGroups(home: URL) -> [DuplicateGroup] {
+        let mb: Int64 = 1_000_000, day: TimeInterval = 86_400
+        let samples: [(String, Int64, [String])] = [
+            ("Family trip to the Dolomites, summer 2024 (4K master).mov", 4_200 * mb, [
+                "Movies/Exports/2024/Family trip to the Dolomites",
+                "Desktop/Old desktop items from the MacBook migration/Videos to sort later",
+                "Documents/Backups/External drive copy 2025-03-14/Movies/Exports/2024",
+                "Downloads/AirDrop from iPhone 15 Pro",
+            ]),
+            ("Xcode_26.1_Release_Candidate_with_extra_simulators.xip", 3_100 * mb, [
+                "Downloads",
+                "Documents/Installers/Developer tools/Apple/Xcode archives kept just in case",
+                "Desktop/Temporary downloads moved off the desktop",
+            ]),
+            ("Quarterly board presentation - final final v7 (with speaker notes).key", 820 * mb, [
+                "Documents/Work/Company/Board meetings/2026 Q3",
+                "Documents/Work/Company/Board meetings/2026 Q3/Sent to the board",
+                "Library-free copies/Work laptop handover/Documents/Board meetings",
+            ]),
+            ("ubuntu-24.04.2-desktop-amd64.iso", 6_100 * mb, [
+                "Downloads",
+                "VirtualMachines/Installers/Linux distributions/Ubuntu LTS releases",
+                "Documents/Archive/2025/Old downloads folder before the clean-up",
+                "Desktop/ISO images",
+            ]),
+            ("Wedding photos - full resolution export from Lightroom Classic.zip", 2_700 * mb, [
+                "Pictures/Exports/Weddings/2025 Anna and Marco",
+                "Downloads/WeTransfer downloads/Anna and Marco wedding photographer delivery",
+                "Documents/Shared with family/Photos to print",
+            ]),
+            ("node-backup-before-upgrading-to-node-24-lts.tar.gz", 1_400 * mb, [
+                "Developer/Backups/Tooling snapshots/Before Node 24",
+                "Developer/projects/website-redesign-2026/backups",
+                "Desktop/Backups",
+                "Documents/Archive/Developer/Tooling",
+            ]),
+        ]
+        return samples.enumerated().map { index, sample in
+            let (name, bytes, folders) = sample
+            let files = folders.enumerated().map { i, folder in
+                DuplicateFile(path: home.appending(path: folder).appending(path: name).path(percentEncoded: false), bytes: bytes,
+                              modified: .now.addingTimeInterval(-day * Double(30 * (i + 1) + index)), device: 1,
+                              inode: UInt64(index * 10 + i + 1), privateBytes: i == 2 && index == 0 ? 0 : bytes, removable: true,
+                              inRepository: folder.hasPrefix("Developer/projects"))
+            }
+            return DuplicateGroup(id: String(repeating: "\(index)", count: 64), bytes: bytes, files: files)
+        }
+    }
+
+    /// An app that is not installed (its bundle path does not exist) with a few leftovers; nothing is read.
+    private static func sampleUninstall(home: URL) -> (InstalledApp, [Leftover]) {
+        let app = InstalledApp(url: URL(filePath: "/Applications/Sample Video Editor Pro.app"), name: "Sample Video Editor Pro",
+                               bundleID: "com.example.sample-video-editor-pro", version: "12.4.1 (2026.11)", otherNames: [],
+                               bytes: 2_400_000_000, lastUsed: .now.addingTimeInterval(-86_400 * 200))
+        let library = home.appending(path: "Library")
+        let leftovers: [Leftover] = [
+            ("Application Support/com.example.sample-video-editor-pro", .applicationSupport, 1_800_000_000),
+            ("Caches/com.example.sample-video-editor-pro", .caches, 640_000_000),
+            ("Logs/Sample Video Editor Pro", .logs, 12_000_000),
+            ("Saved Application State/com.example.sample-video-editor-pro.savedState", .savedState, 400_000),
+        ].map { path, kind, bytes in
+            Leftover(url: library.appending(path: path), kind: kind, match: .bundleID, bytes: bytes, isProtected: false)
+        }
+        return (app, leftovers)
     }
 
     private static func save(_ window: NSWindow, to url: URL) {
