@@ -146,51 +146,105 @@ struct ItemList: View {
     /// An extra line under an item's name; `warning` tints it.
     var note: ((SizedItem) -> (text: String, warning: Bool)?)? = nil
 
+    @State private var sort = ItemSort.default
+
     var body: some View {
-        List(items) { item in
-            HStack(spacing: 10) {
-                if let selected {
-                    Toggle(isOn: Binding(get: { selected.contains(item.url) }, set: { _ in toggle(item.url) })) {
-                        EmptyView()
-                    }
-                    .toggleStyle(.checkbox)
-                    .labelsHidden()
-                    .disabled(locked)
-                    .accessibilityLabel("Select \(item.name)")
+        List {
+            Section {
+                ForEach(sort.sorted(items)) { row($0) }
+            } header: {
+                header
+            }
+        }
+    }
+
+    /// Column titles that sort the list, lined up with the rows by the same hidden controls.
+    private var header: some View {
+        HStack(spacing: 10) {
+            if selected != nil {
+                Toggle(isOn: .constant(false)) { EmptyView() }.toggleStyle(.checkbox).labelsHidden().hidden()
+            }
+            Color.clear.frame(width: 20, height: 1)
+            sortButton(.name).frame(maxWidth: .infinity, alignment: .leading)
+            sortButton(.modified).frame(width: Self.dateWidth, alignment: .trailing)
+            sortButton(.size).frame(width: Self.sizeWidth, alignment: .trailing)
+            Image(systemName: "magnifyingglass").hidden()
+        }
+    }
+
+    private func sortButton(_ column: ItemSort.Column) -> some View {
+        let active = sort.column == column
+        return Button {
+            sort = sort.clicking(column)
+        } label: {
+            HStack(spacing: 3) {
+                Text(column.rawValue)
+                if active {
+                    Image(systemName: sort.ascending ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .accessibilityHidden(true)
                 }
-                Image(nsImage: NSWorkspace.shared.icon(forFile: item.url.path))
-                    .resizable().frame(width: 20, height: 20)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(item.name).lineLimit(1).truncationMode(.middle)
-                    if showParent {
-                        Text(item.url.deletingLastPathComponent().path(percentEncoded: false)
-                            .replacingOccurrences(of: model.home.path(percentEncoded: false), with: "~/"))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
-                    }
-                    if let line = note?(item) {
-                        Label(line.text, systemImage: line.warning ? "exclamationmark.triangle.fill" : "checkmark.circle")
-                            .font(.caption)
-                            .foregroundStyle(line.warning ? Palette.reviewText : Palette.safeText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+            }
+            .font(.caption.weight(active ? .semibold : .regular))
+            .foregroundStyle(active ? .primary : .secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Sort by \(column.rawValue.lowercased())")
+        .accessibilityLabel("Sort by \(column.rawValue.lowercased())")
+        .accessibilityValue(active ? (sort.ascending ? "ascending" : "descending") : "")
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private static let dateWidth: CGFloat = 90
+    private static let sizeWidth: CGFloat = 110
+
+    private func row(_ item: SizedItem) -> some View {
+        HStack(spacing: 10) {
+            if let selected {
+                Toggle(isOn: Binding(get: { selected.contains(item.url) }, set: { _ in toggle(item.url) })) {
+                    EmptyView()
                 }
-                Spacer()
+                .toggleStyle(.checkbox)
+                .labelsHidden()
+                .disabled(locked)
+                .accessibilityLabel("Select \(item.name)")
+            }
+            Image(nsImage: NSWorkspace.shared.icon(forFile: item.url.path))
+                .resizable().frame(width: 20, height: 20)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.name).lineLimit(1).truncationMode(.middle)
+                if showParent {
+                    Text(item.url.deletingLastPathComponent().path(percentEncoded: false)
+                        .replacingOccurrences(of: model.home.path(percentEncoded: false), with: "~/"))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                }
+                if let line = note?(item) {
+                    Label(line.text, systemImage: line.warning ? "exclamationmark.triangle.fill" : "checkmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(line.warning ? Palette.reviewText : Palette.safeText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer()
+            Group {
                 if let modified = item.modified {
                     Text(modified, format: .dateTime.year().month().day())
-                        .font(.caption).foregroundStyle(.secondary)
                 }
-                SizeWithFrees(bytes: item.bytes, frees: item.frees)
-                    .frame(width: 110, alignment: .trailing)
-                Button {
-                    model.reveal(item.url)
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                }
-                .buttonStyle(.borderless)
-                .help("Show in Finder")
-                .accessibilityLabel("Show \(item.name) in Finder")
             }
+            .font(.caption).foregroundStyle(.secondary)
+            .frame(width: Self.dateWidth, alignment: .trailing)
+            SizeWithFrees(bytes: item.bytes, frees: item.frees)
+                .frame(width: Self.sizeWidth, alignment: .trailing)
+            Button {
+                model.reveal(item.url)
+            } label: {
+                Image(systemName: "magnifyingglass")
+            }
+            .buttonStyle(.borderless)
+            .help("Show in Finder")
+            .accessibilityLabel("Show \(item.name) in Finder")
         }
     }
 }
