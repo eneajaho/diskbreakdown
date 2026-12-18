@@ -3,9 +3,9 @@
   One stylesheet, no JavaScript, no external requests, system fonts only, no inline styles
   (the CSP allows styles from this file alone).
 
-  Colours come from the app's Palette.swift (safe / review / elsewhere / accent).
-  Contrast ratios (WCAG 2, sRGB relative luminance) are listed in CONTRAST below;
-  every text colour passes 4.5:1 on every surface it sits on, in light and dark.
+  Colours come from the app's Palette.swift (safe / review / elsewhere / danger / accent).
+  Contrast (WCAG 2, sRGB relative luminance): every text colour passes 4.5:1 on every surface it sits on,
+  and the dashed outlines of empty space pass 3:1, in light and dark. Recompute after changing a colour.
 */
 
 :root {
@@ -27,6 +27,8 @@
   --review: #8A4F00;    --review-tint: #FCEEDA; --review-line: #F2C48E; --review-bar: #F0A23B;
   --else: #1B5CB5;      --else-tint: #E3EDFB;   --else-line: #B4C9F2;   --else-bar: #4D8DF0;
   --grey-tint: #ECF0EE; --grey-line: #D3DBD7;   --grey-bar: #C3CBC7;   --track: #E1E8E4;
+  --danger: #B42318;    --danger-tint: #FDE8E6;
+  --outline: #7F8C86;   /* dashed outlines of empty space: a graphic, 3:1 or more on --bg */
   --shadow: 0 1px 2px rgb(10 40 30 / 0.06), 0 24px 64px -24px rgb(10 50 35 / 0.28);
 
   --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -58,6 +60,8 @@
     --review: #F5B860;    --review-tint: #3A2C15; --review-line: #6B4C21; --review-bar: #F2A444;
     --else: #8BBBFF;      --else-tint: #1B2D47;   --else-line: #344C7C;   --else-bar: #5B95F5;
     --grey-tint: #1B2925; --grey-line: #2E3E38;   --grey-bar: #43524D;   --track: #1C2A25;
+    --danger: #FF8E85;    --danger-tint: #46201D;
+    --outline: #6A7D75;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 30px 80px -30px rgb(0 0 0 / 0.7);
   }
 }
@@ -145,22 +149,6 @@ b, strong { font-weight: 650; }
   .hdr-dl { order: 1; }
 }
 
-/* The header's Download appears once the hero's own button has scrolled away.
-   Without scroll-driven animation support it is simply always there. */
-@supports (animation-timeline: scroll()) {
-  .hdr-dl {
-    animation: hdr-reveal linear both;
-    animation-timeline: scroll(root);
-    animation-range: 330px 380px;
-  }
-  @media (min-width: 1024px) { .hdr-dl { animation-range: 1320px 1370px; } }
-  .hdr-dl.hdr-dl-static { animation: none; }
-}
-@keyframes hdr-reveal {
-  from { opacity: 0; visibility: hidden; }
-  to { opacity: 1; visibility: visible; }
-}
-
 /* ---------- Hero ---------- */
 
 .hero { padding-block: clamp(28px, 6vw, 88px) clamp(64px, 9vw, 120px); }
@@ -199,6 +187,9 @@ h1 {
     align-items: start;
   }
   .hero-copy { position: sticky; top: 112px; padding-top: 24px; }
+  /* The copy column is narrow here: side by side the two buttons share its width equally; where they don't both
+     fit (up to about 1200 px) each takes a full row, so they are always the same width. */
+  .cta .btn-primary, .cta .btn-ghost { flex: 1 1 0; min-width: max-content; }
 }
 
 /* ---------- The sheet ---------- */
@@ -248,8 +239,6 @@ h1 {
 .grp-title code { font-size: 0.95em; }
 .grp-detail { font-size: 13.5px; line-height: 1.45; color: var(--ink-2); margin-top: 2px; }
 .grp-detail code { font-size: 0.92em; }
-.pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12.5px; font-weight: 600; line-height: 1.5; }
-.pill-review { background: var(--review-tint); color: var(--review); }
 
 .line {
   display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 10px; row-gap: 2px;
@@ -292,33 +281,34 @@ h1 {
   .fake-btns { display: flex; }
 }
 
-/* Rows settle in one by one and the "frees" figure counts up as each lands.
-   Reduced motion keeps the fade and drops the movement and the count. */
+/* The sheet is there at once: its groups settle in a 280 ms entrance (200 ms each, 20 ms apart), and the
+   "frees" figure counts up from the first group's start to the last group's landing (20 to 280 ms) on the same
+   ease-out curve, so it rises as the rows appear and never runs ahead of them.
+   Reduced motion: a plain 200 ms fade with no delays, and the final figure from the start. */
 .i0 { --i: 0; } .i1 { --i: 1; } .i2 { --i: 2; } .i3 { --i: 3; } .i4 { --i: 4; }
-.i5 { --i: 5; } .i6 { --i: 6; } .i7 { --i: 7; } .i8 { --i: 8; }
 
 @property --frees {
   syntax: "<integer>";
   inherits: false;
-  initial-value: 115;
+  initial-value: 102;
 }
 
-.sheet-warn, .grp-head, .line {
-  animation: settle 280ms var(--ease-out) both;
-  animation-delay: calc(300ms + var(--i) * 120ms);
+.sheet-warn, .grp {
+  animation: settle 200ms var(--ease-out) both;
+  animation-delay: calc(var(--i) * 20ms);
 }
-.grp-head { animation-delay: calc(240ms + var(--i) * 120ms); }
 @media (prefers-reduced-motion: reduce) {
-  .sheet-warn, .grp-head, .line { animation-name: fade-in; }
+  .sheet-warn, .grp { animation-name: fade-in; animation-delay: 0ms; }
 }
 
+.frees-count { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .frees-n .num { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .frees-n::before {
+  .frees-count { display: inline; }
+  .frees-count::before {
     content: counter(frees);
-    content: counter(frees) / "";
     counter-reset: frees var(--frees);
-    animation: tally 1640ms linear both;
+    animation: tally 260ms var(--ease-out) 20ms both;
   }
 }
 
@@ -330,22 +320,10 @@ h1 {
 }
 
 @keyframes settle {
-  from { opacity: 0; transform: translateY(10px); }
+  from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
-/* Each step lands when its row lands: 6, +37, +26, +14, +9, +5, +6, +3 (frees, not size), +9 = 115. */
-@keyframes tally {
-  0%    { --frees: 0; }
-  35.4% { --frees: 6; }
-  42.7% { --frees: 43; }
-  50%   { --frees: 69; }
-  57.3% { --frees: 83; }
-  64.6% { --frees: 92; }
-  72%   { --frees: 97; }
-  79.3% { --frees: 103; }
-  86.6% { --frees: 106; }
-  93.9%, 100% { --frees: 115; }
-}
+@keyframes tally { from { --frees: 0; } to { --frees: 102; } }
 
 /* ---------- Sections ---------- */
 
@@ -406,7 +384,7 @@ pre code { font-size: inherit; }
 .ro-full {
   margin-left: auto; align-self: center;
   padding: 4px 11px; border-radius: 999px;
-  background: var(--review-tint); color: var(--review);
+  background: var(--danger-tint); color: var(--danger);
   font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .ro-after { margin-top: 10px; color: var(--ink-2); font-size: 15px; }
@@ -494,13 +472,13 @@ pre code { font-size: inherit; }
 .b-else .b-in { color: var(--else); }
 .b-else .b-in::before { background: var(--else-tint); border-color: var(--else-line); }
 .b-free .b-in { color: var(--ink); }
-.b-free .b-in::before { background: transparent; border: 1.5px dashed var(--line-strong); }
+.b-free .b-in::before { background: transparent; border: 1.5px dashed var(--outline); }
 .b-tiny .b-in { padding: 0; }
 
 /* Where a green block was: drawn as free space once the block has gone. */
 .b-safe::before {
   content: ""; position: absolute; inset: 2px;
-  border: 1.5px dashed var(--line-strong); border-radius: 8px;
+  border: 1.5px dashed var(--outline); border-radius: 8px;
 }
 .b-safe .b-lab { padding-right: 20px; }
 .tick { position: absolute; right: 4px; top: 4px; width: 15px; height: 15px; fill: var(--safe); stroke: var(--safe-tint); }
@@ -528,13 +506,13 @@ pre code { font-size: inherit; }
 .t-free       { --x: 69.67; --y: 23.39; --w: 30.33; --h: 19.36; --mx: 72.64; --my: 49.80; --mw: 27.36; --mh: 21.46; }
 .t-npm        { --x: 49.80; --y: 42.75; --w: 19.55; --h: 38.31; --mx: 0;     --my: 71.26; --mw: 38.95; --mh: 19.23; }
 .t-build      { --x: 69.35; --y: 42.75; --w: 16.38; --h: 38.31; --mx: 38.95; --my: 71.26; --mw: 32.63; --mh: 19.23; }
-.t-sim        { --x: 85.73; --y: 42.75; --w: 14.27; --h: 38.31; --mx: 71.58; --my: 71.26; --mw: 28.42; --mh: 19.23; }
+.t-derived    { --x: 85.73; --y: 42.75; --w: 14.27; --h: 38.31; --mx: 71.58; --my: 71.26; --mw: 28.42; --mh: 19.23; }
 .t-yarn       { --x: 49.80; --y: 81.06; --w: 27.77; --h: 18.94; --mx: 0;     --my: 90.49; --mw: 55.32; --mh: 9.51; }
 .t-other      { --x: 77.57; --y: 81.06; --w: 22.43; --h: 18.94; --mx: 55.32; --my: 90.49; --mw: 44.68; --mh: 9.51; }
 
 /* Order the green blocks leave in: nearest the Trash first, so each one only crosses space already emptied.
    Phones: Trash bottom left. Desktop: Trash bottom right. */
-.t-yarn { --i: 0; } .t-other { --i: 1; } .t-npm { --i: 2; } .t-build { --i: 3; } .t-sim { --i: 4; }
+.t-yarn { --i: 0; } .t-other { --i: 1; } .t-npm { --i: 2; } .t-build { --i: 3; } .t-derived { --i: 4; }
 
 @media (min-width: 1024px) {
   /* Same 5/7 grid as every other section, so the map lines up with the text above it. */
@@ -550,7 +528,7 @@ pre code { font-size: inherit; }
   .tm { --tx: 97; }
   .b { --X: var(--x); --Y: var(--y); --W: var(--w); --H: var(--h); }
   .trash { flex-direction: row-reverse; text-align: right; }
-  .t-other { --i: 0; } .t-yarn { --i: 1; } .t-sim { --i: 2; } .t-build { --i: 3; } .t-npm { --i: 4; }
+  .t-other { --i: 0; } .t-yarn { --i: 1; } .t-derived { --i: 2; } .t-build { --i: 3; } .t-npm { --i: 4; }
 }
 /* Narrow columns get a smaller label, so the longest word still fits on its line. */
 @container (max-width: 112px) { .b-lab { font-size: 11.5px; padding-inline: 5px; } }
@@ -592,6 +570,8 @@ pre code { font-size: inherit; }
   .readout { margin-top: 10px; }
   .bar { margin-top: 12px; }
   .seg-safe { animation: shrink linear both; animation-timeline: --story; animation-range: contain 52% contain 78%; }
+  /* The pill changes colour where the count crosses the app's thresholds: orange from 90%, green from 80%. A step, not a fade. */
+  .ro-full { animation: fullness linear both; animation-timeline: --story; animation-range: contain 52% contain 78%; }
 
   /* Captions swap one at a time, in the same slot. */
   .story-steps { margin-top: 14px; }
@@ -633,8 +613,12 @@ pre code { font-size: inherit; }
     .trash-icon { animation: none; }
   }
 
+  @media (max-width: 599px) {
+    .chips { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  }
   @media (max-width: 1023px) {
-    .chips { display: none; }
+    .chips { margin-top: 12px; gap: 6px; }
+    .chip { font-size: 13px; padding: 3px 9px; }
     .story-h { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     .readout { margin-top: 0; }
     .ro-val { font-size: clamp(40px, 3vw + 30px, 60px); }
@@ -655,6 +639,12 @@ pre code { font-size: inherit; }
 }
 
 @keyframes count { from { --free: 29; --full: 94; } to { --free: 171; --full: 65; } }
+/* --full runs 94 → 65 linearly: it reads 90 at 12.1% of the range and 80 at 46.6%. */
+@keyframes fullness {
+  0% { background-color: var(--danger-tint); color: var(--danger); animation-timing-function: step-end; }
+  12.1% { background-color: var(--review-tint); color: var(--review); animation-timing-function: step-end; }
+  46.6%, 100% { background-color: var(--safe-tint); color: var(--safe); }
+}
 @keyframes shrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 @keyframes cap-first { 0%, 80% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-8px); } }
 @keyframes cap { 0% { opacity: 0; transform: translateY(8px); } 15%, 85% { opacity: 1; transform: none; } 100% { opacity: 0; transform: translateY(-8px); } }

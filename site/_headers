@@ -1,4 +1,9 @@
 # Cloudflare Pages response headers.
+#
+# Keep these Cloudflare features OFF for this zone: Web Analytics (automatic setup), Rocket Loader, Zaraz and
+# Email Address Obfuscation. Each one injects a script into the pages, which this CSP blocks (and which the privacy
+# page promises is not there). Turning one on breaks nothing visible but fills the console with CSP errors.
+#
 # The site has no scripts, no inline styles or style attributes, no fonts, no frames and no forms,
 # and loads nothing from other origins, so the CSP allows only this origin's stylesheet and images.
 /*

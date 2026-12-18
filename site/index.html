@@ -21,12 +21,12 @@
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="DiskBreakdown’s app icon next to its overview: a treemap of a whole Mac disk, and the list you confirm before anything moves to the Trash">
+  <meta property="og:image:alt" content="DiskBreakdown’s app icon and the line “See where your Mac’s disk space went. And get it back safely.”, with “DiskBreakdown · free and open source, macOS 15 or later” below. Beside it, the app’s overview of a 494 GB disk that is 94% full, drawn as a treemap, and in front of it the sheet “Move 9 items to the Trash? It frees 115 GB.”">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="DiskBreakdown: nothing moves until you’ve seen it">
   <meta name="twitter:description" content="A free, open-source Mac app that shows where your disk space went and moves only what you pick to the Trash.">
   <meta name="twitter:image" content="https://diskbreakdown.com/assets/og.png">
-  <meta name="twitter:image:alt" content="DiskBreakdown’s app icon next to its overview: a treemap of a whole Mac disk, and the list you confirm before anything moves to the Trash">
+  <meta name="twitter:image:alt" content="DiskBreakdown’s app icon and the line “See where your Mac’s disk space went. And get it back safely.”, with “DiskBreakdown · free and open source, macOS 15 or later” below. Beside it, the app’s overview of a 494 GB disk that is 94% full, drawn as a treemap, and in front of it the sheet “Move 9 items to the Trash? It frees 115 GB.”">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -75,123 +75,92 @@
               View on GitHub
             </a>
           </div>
-          <p class="cta-meta">Version 0.2.0 · Notarized by Apple · macOS 15 or later<br>Free, MIT licence · 4.3 MB DMG · no network requests</p>
+          <p class="cta-meta">Version 0.2.1 · Notarized by Apple · macOS 15 or later<br>Free, MIT licence · 4.5 MB DMG · no network requests</p>
         </div>
 
         <figure class="sheet-fig" aria-labelledby="sheet-cap">
           <div class="sheet">
             <span class="example-tag">Example</span>
-            <p class="sheet-title">Move 9 items to the Trash? It frees <span class="frees"><span class="frees-n"><span class="num">115</span></span>&nbsp;GB</span>.</p>
-            <p class="sheet-sub">Each item is checked again right before it moves. Everything goes to the Trash, so you can put it back until you empty it.</p>
+            <p class="sheet-title">Move 6 items to the Trash? It frees <span class="frees"><span class="frees-n"><span class="num">102</span><span class="frees-count" aria-hidden="true"></span></span>&nbsp;GB</span>.</p>
+            <p class="sheet-sub">Caches and build data that rebuild themselves. Everything goes to the Trash, so you can put it back until you empty it.</p>
             <p class="sheet-warn i0">
               <svg width="16" height="16" aria-hidden="true"><use href="#i-warn"/></svg>
               <span>1 of them needs a second look (uncommitted work, or reached through a link). Read the notes below before you move them.</span>
             </p>
             <div class="sheet-list">
-              <section class="grp" aria-label="Coding-agent worktrees">
-                <div class="grp-head i0">
-                  <p class="grp-title">Coding-agent worktrees <span class="pill pill-review">Review first</span></p>
-                  <p class="grp-detail">Changes that were never committed are lost; commits stay in the main repository.</p>
-                </div>
-                <ul>
-                  <li class="line i0">
-                    <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
-                    <div class="line-main">
-                      <span class="line-name">fix-checkout</span>
-                      <code class="line-path">in ~/<wbr>.codex/<wbr>worktrees/<wbr>7f3a</code>
-                      <span class="line-warn"><svg width="13" height="13" aria-hidden="true"><use href="#i-warn"/></svg>branch fix-checkout · not merged or pushed · 3 uncommitted files</span>
-                    </div>
-                    <span class="line-size">6 GB</span>
-                  </li>
-                </ul>
-              </section>
-              <section class="grp" aria-label="npm cache">
-                <div class="grp-head i1">
+              <div class="grp i1">
+                <div class="grp-head">
                   <p class="grp-title">npm cache</p>
                   <p class="grp-detail">npm downloads packages again when a project needs them.</p>
                 </div>
                 <ul>
-                  <li class="line i1">
+                  <li class="line">
                     <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
                     <div class="line-main"><span class="line-name">content-v2</span><code class="line-path">in ~/<wbr>.npm/<wbr>_cacache</code></div>
                     <span class="line-size">37 GB</span>
                   </li>
                 </ul>
-              </section>
-              <section class="grp" aria-label="Yarn cache">
-                <div class="grp-head i2">
-                  <p class="grp-title">Yarn cache</p>
-                  <p class="grp-detail">Downloaded again on the next install.</p>
-                </div>
-                <ul>
-                  <li class="line i2">
-                    <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
-                    <div class="line-main"><span class="line-name">v6</span><code class="line-path">in ~/<wbr>Library/<wbr>Caches/<wbr>Yarn</code></div>
-                    <span class="line-size">26 GB</span>
-                  </li>
-                </ul>
-              </section>
-              <section class="grp" aria-label="Xcode build data">
-                <div class="grp-head i3">
+              </div>
+              <div class="grp i2">
+                <div class="grp-head">
                   <p class="grp-title">Xcode build data (DerivedData)</p>
                   <p class="grp-detail">Xcode rebuilds what it needs on the next build; the first build and indexing take longer.</p>
                 </div>
                 <ul>
-                  <li class="line i3">
+                  <li class="line">
                     <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
                     <div class="line-main"><span class="line-name">Storefront-bgxqzdkwtnaplmfhrcoe</span><code class="line-path">in ~/<wbr>Library/<wbr>Developer/<wbr>Xcode/<wbr>DerivedData</code></div>
                     <span class="line-size">14 GB</span>
                   </li>
-                  <li class="line i4">
+                  <li class="line">
                     <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
                     <div class="line-main"><span class="line-name">Weather-hdyrqoplwkzbnfaxeucs</span><code class="line-path">in ~/<wbr>Library/<wbr>Developer/<wbr>Xcode/<wbr>DerivedData</code></div>
-                    <span class="line-size">9 GB</span>
+                    <span class="line-size">8 GB</span>
                   </li>
-                  <li class="line i5">
+                  <li class="line">
                     <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
                     <div class="line-main"><span class="line-name">Notes-cfzamvqtyrjdoxbwleghk</span><code class="line-path">in ~/<wbr>Library/<wbr>Developer/<wbr>Xcode/<wbr>DerivedData</code></div>
                     <span class="line-size">5 GB</span>
                   </li>
                 </ul>
-              </section>
-              <section class="grp" aria-label="node_modules">
-                <div class="grp-head i6">
-                  <p class="grp-title"><code>node_modules</code> (Node)</p>
-                  <p class="grp-detail">Get it back with <code>npm ci</code> · <code>pnpm install</code> · <code>yarn install</code> · <code>bun install</code>.</p>
+              </div>
+              <div class="grp i3">
+                <div class="grp-head">
+                  <p class="grp-title">Yarn cache</p>
+                  <p class="grp-detail">Downloaded again on the next install.</p>
                 </div>
                 <ul>
-                  <li class="line i6">
+                  <li class="line">
                     <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
-                    <div class="line-main"><span class="line-name">node_modules</span><code class="line-path">in ~/<wbr>code/<wbr>storefront</code></div>
-                    <span class="line-size">6 GB</span>
-                  </li>
-                  <li class="line i7">
-                    <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
-                    <div class="line-main"><span class="line-name">node_modules</span><code class="line-path">in ~/<wbr>code/<wbr>docs-site</code></div>
-                    <span class="line-size">7 GB<small>frees 3 GB</small></span>
+                    <div class="line-main"><span class="line-name">v6</span><code class="line-path">in ~/<wbr>Library/<wbr>Caches/<wbr>Yarn</code></div>
+                    <span class="line-size">26 GB</span>
                   </li>
                 </ul>
-              </section>
-              <section class="grp" aria-label="Simulator caches">
-                <div class="grp-head i8">
+              </div>
+              <div class="grp i4">
+                <div class="grp-head">
                   <p class="grp-title">Simulator caches</p>
                   <p class="grp-detail">Rebuilt the next time a simulator boots (the first boot is slower).</p>
                 </div>
                 <ul>
-                  <li class="line i8">
+                  <li class="line">
                     <svg class="ico" width="18" height="16" aria-hidden="true"><use href="#i-folder"/></svg>
-                    <div class="line-main"><span class="line-name">dyld</span><code class="line-path">in ~/<wbr>Library/<wbr>Developer/<wbr>CoreSimulator/<wbr>Caches</code></div>
-                    <span class="line-size">9 GB</span>
+                    <div class="line-main">
+                      <span class="line-name">dyld</span>
+                      <code class="line-path">in ~/<wbr>Library/<wbr>Developer/<wbr>CoreSimulator/<wbr>Caches</code>
+                      <span class="line-warn"><svg width="13" height="13" aria-hidden="true"><use href="#i-warn"/></svg><span>Reached through a link: it is really in /<wbr>Volumes/<wbr>Dev/<wbr>CoreSimulator/<wbr>Caches</span></span>
+                    </div>
+                    <span class="line-size">12 GB</span>
                   </li>
                 </ul>
-              </section>
+              </div>
             </div>
             <div class="sheet-foot">
-              <p>Each item is checked again right before it moves, and everything is written to the removal log.</p>
+              <p>Everything it moves is written to the removal log.</p>
               <div class="fake-btns" aria-hidden="true"><span>Cancel</span><span>Move to Trash</span></div>
             </div>
           </div>
-          <figcaption id="sheet-cap">An example of the list DiskBreakdown shows before anything moves, rebuilt for this page. The wording is the app’s; the folders and sizes are made up.</figcaption>
+          <figcaption id="sheet-cap">An example of the list Quick Clean shows before anything moves, redrawn for this page. The wording is the app’s, a little shortened; the folders and sizes are made up.</figcaption>
         </figure>
       </div>
     </section>
@@ -233,9 +202,9 @@
               <ol class="story-steps">
                 <li class="step s1">An example disk: 494 GB, with 29 GB free. Each block’s area is the space it takes.</li>
                 <li class="step s2">Orange is worth reviewing, so it starts unselected. Blue gets cleaned up elsewhere, so it’s only measured.</li>
-                <li class="step s3">Green is safe to clean: caches and build data that rebuild themselves. It comes preselected.</li>
+                <li class="step s3">Green is safe to clean: caches and build data that rebuild themselves. It starts ticked, except caches of open apps and Apple’s own.</li>
                 <li class="step s4">You see every item with its full path and size first. Then it moves to the Trash.</li>
-                <li class="step s5"><strong>Everything goes to the Trash.</strong> You can put it back until you empty it.</li>
+                <li class="step s5"><strong>All five go to the Trash.</strong> You can put them back until you empty it.</li>
               </ol>
             </div>
 
@@ -256,9 +225,9 @@
                 <li class="b b-free t-free"><span class="b-in"><span class="b-lab"><span class="b-name">Free</span> <span class="b-size"><span class="free-static">29&nbsp;GB</span><span class="free-count" aria-hidden="true"></span></span></span></span></li>
                 <li class="b b-safe t-npm"><span class="b-in"><span class="b-lab"><span class="b-name">npm cache</span> <span class="b-size">37&nbsp;GB</span><svg class="tick" aria-hidden="true"><use href="#i-tick"/></svg></span><span class="vh">, safe to clean</span></span></li>
                 <li class="b b-safe t-build"><span class="b-in"><span class="b-lab"><span class="b-name">Project build folders</span> <span class="b-size">31&nbsp;GB</span><svg class="tick" aria-hidden="true"><use href="#i-tick"/></svg></span><span class="vh">, safe to clean</span></span></li>
-                <li class="b b-safe t-sim"><span class="b-in"><span class="b-lab"><span class="b-name">Simulator devices</span> <span class="b-size">27&nbsp;GB</span><svg class="tick" aria-hidden="true"><use href="#i-tick"/></svg></span><span class="vh">, safe to clean</span></span></li>
+                <li class="b b-safe t-derived"><span class="b-in"><span class="b-lab"><span class="b-name">Xcode build data</span> <span class="b-size">27&nbsp;GB</span><svg class="tick" aria-hidden="true"><use href="#i-tick"/></svg></span><span class="vh">, safe to clean</span></span></li>
                 <li class="b b-safe t-yarn"><span class="b-in"><span class="b-lab"><span class="b-name">Yarn cache</span> <span class="b-size">26&nbsp;GB</span><svg class="tick" aria-hidden="true"><use href="#i-tick"/></svg></span><span class="vh">, safe to clean</span></span></li>
-                <li class="b b-safe t-other"><span class="b-in"><span class="b-lab"><span class="b-name">Other caches</span> <span class="b-size">21&nbsp;GB</span><svg class="tick" aria-hidden="true"><use href="#i-tick"/></svg></span><span class="vh">, safe to clean</span></span></li>
+                <li class="b b-safe t-other"><span class="b-in"><span class="b-lab"><span class="b-name">Other app caches</span> <span class="b-size">21&nbsp;GB</span><svg class="tick" aria-hidden="true"><use href="#i-tick"/></svg></span><span class="vh">, safe to clean</span></span></li>
               </ul>
               <p class="trash">
                 <svg class="trash-icon" aria-hidden="true" viewBox="0 0 24 24" width="26" height="26"><path d="M4 7h16M9.5 7V4.5h5V7M6 7l1 13h10l1-13M10 11v5.5M14 11v5.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -287,7 +256,7 @@
             <dd>npm, Yarn, pnpm, Bun, pip/uv/Poetry, Cargo, Go, Gradle, Maven, CocoaPods, SwiftPM, Homebrew, Dart, Deno</dd>
           </div>
           <div class="g-row">
-            <dt>App caches and logs</dt>
+            <dt>Caches and logs</dt>
             <dd>Including the macOS wallpaper cache</dd>
           </div>
           <div class="g-row">
@@ -343,7 +312,7 @@
           <li class="level level-safe">
             <h3>Safe to remove</h3>
             <p class="level-what">Caches and build data</p>
-            <p>Rebuilt by the app or tool that made them. Preselected.</p>
+            <p>Rebuilt by the app or tool that made them. Preselected, except caches of open apps and Apple’s own.</p>
           </li>
           <li class="level level-review">
             <h3>Review first</h3>
@@ -407,7 +376,7 @@
         <ol class="steps">
           <li>
             <h3>Download the DMG</h3>
-            <p>Version 0.2.0, about 4.3 MB. The link always points to the newest release.</p>
+            <p>Version 0.2.1, about 4.5 MB. The link always points to the newest release.</p>
             <a class="btn btn-primary" href="https://github.com/eneajaho/diskbreakdown/releases/latest/download/DiskBreakdown.dmg">
               <svg width="20" height="20" aria-hidden="true"><use href="#i-download"/></svg>
               Download for Mac
@@ -443,7 +412,7 @@ open DiskBreakdown.xcodeproj</code></pre>
           </details>
           <details>
             <summary>What does “safe” mean here?</summary>
-            <p>Safe means caches and build data that the tool that made them rebuilds by itself: npm downloads packages again, Xcode rebuilds DerivedData. Those are preselected. It doesn’t mean free: the next install or build takes longer. Your own files, archives and backups are “Review first” and start unselected. Things another app owns, like the Trash and Docker, are only measured.</p>
+            <p>Safe means caches and build data that the tool that made them rebuilds by itself: npm downloads packages again, Xcode rebuilds DerivedData. Those are preselected, except the caches of apps that are open and Apple’s own caches. It doesn’t mean free: the next install or build takes longer. Your own files, archives and backups are “Review first” and start unselected. Things another app owns, like the Trash and Docker, are only measured.</p>
           </details>
           <details>
             <summary>Why isn’t it in the Mac App Store?</summary>
